@@ -2,12 +2,13 @@
 
 #include <windows.h>
 
+#include <filesystem>
 #include <memory>
 #include <string>
 
 namespace patcher {
 
-// Gömülü Microsoft Edge WebView2 ile uzak index.html sayfasini gosteren panel.
+// Gömülü Microsoft Edge WebView2 ile dizine indirilen index.html sayfasini gosteren panel.
 class NewsWebView {
 public:
     NewsWebView();
@@ -20,6 +21,7 @@ public:
     void SetBounds(const RECT& bounds);
     void SetVisible(bool visible);
     void SetHtmlContent(const std::wstring& html);
+    void NavigateToFile(const std::filesystem::path& localHtmlPath);
     void Shutdown();
 
     bool IsRuntimeAvailable() const;

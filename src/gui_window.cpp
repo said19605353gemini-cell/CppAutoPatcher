@@ -18,10 +18,11 @@ namespace patcher {
 
 namespace {
 
-constexpr UINT WM_APP_PATCH_UPDATE   = WM_APP + 101;
-constexpr UINT WM_APP_PATCH_FINISHED = WM_APP + 102;
-constexpr UINT WM_APP_HTML_LOADED    = WM_APP + 103;
-constexpr UINT_PTR TIMER_ANIM_ID     = 1;
+constexpr UINT WM_APP_PATCH_UPDATE     = WM_APP + 101;
+constexpr UINT WM_APP_PATCH_FINISHED   = WM_APP + 102;
+constexpr UINT WM_APP_HTML_LOADED      = WM_APP + 103;
+constexpr UINT_PTR TIMER_ANIM_ID       = 1;
+constexpr UINT_PTR TIMER_STARTUP_ID    = 2;
 
 constexpr int kLogicalWidth  = 740;
 constexpr int kLogicalHeight = 492;
@@ -142,7 +143,6 @@ PatcherGuiWindow::PatcherGuiWindow(PatcherConfig cfg, std::filesystem::path base
 
 PatcherGuiWindow::~PatcherGuiWindow() {
     StopWorkerSync();
-    StopNewsThreadSync();
     newsView_.Shutdown();
 }
 
@@ -311,12 +311,14 @@ bool PatcherGuiWindow::CreateAndShow(int nCmdShow) {
     UpdateWindow(hwnd_);
 
     const auto initLayout = ComputeLayout();
+    const auto& tr = GetStrings(cfg_.language);
     newsView_.Initialize(hwnd_, initLayout.newsArea);
+    newsView_.SetHtmlContent(BuildNoticeHtml(cfg_.autoCheckOnStartup ? tr.newsLoadingTitle : tr.ready, tr.newsLoadingSub, false));
     UpdateNewsViewPlacement();
-    StartFetchNewsHtml();
 
     if (cfg_.autoCheckOnStartup) {
-        OnStartPatch();
+        // Ilk acilista WebView2 baslangici tamamlansin diye kisa gecikmeyle guncelleme baslat (index.html + crclist.txt)
+        SetTimer(hwnd_, TIMER_STARTUP_ID, 250, nullptr);
     }
 
     return true;
@@ -412,6 +414,11 @@ LRESULT PatcherGuiWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) 
             if (wParam == TIMER_ANIM_ID) {
                 animTick_ = (animTick_ + 1) % 360;
                 InvalidateRect(hwnd_, nullptr, FALSE);
+            } else if (wParam == TIMER_STARTUP_ID) {
+                KillTimer(hwnd_, TIMER_STARTUP_ID);
+                if (!isRunning_ && cfg_.autoCheckOnStartup) {
+                    OnStartPatch();
+                }
             }
             return 0;
 
@@ -442,29 +449,38 @@ LRESULT PatcherGuiWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
 
         case WM_APP_HTML_LOADED: {
-            std::wstring html;
+            PendingIndexUpdate update;
             {
                 std::lock_guard<std::mutex> lk(newsMutex_);
-                if (hasPendingNewsHtml_) {
-                    html = std::move(pendingNewsHtml_);
-                    hasPendingNewsHtml_ = false;
+                if (pendingIndex_.ready) {
+                    update = std::move(pendingIndex_);
+                    pendingIndex_ = {};
                 }
             }
-            if (!html.empty()) {
-                newsView_.SetHtmlContent(html);
+            if (update.ready) {
+                std::error_code ec;
+                if (update.ok && !update.localPath.empty() && std::filesystem::exists(update.localPath, ec)) {
+                    newsView_.NavigateToFile(update.localPath);
+                } else {
+                    const auto& tr = GetStrings(cfg_.language);
+                    const std::wstring detail = update.errorDetail.empty()
+                        ? std::wstring(tr.newsErrorSub)
+                        : (std::wstring(tr.newsErrorSub) + L" [" + update.errorDetail + L"]");
+                    newsView_.SetHtmlContent(BuildNoticeHtml(tr.newsErrorTitle, detail, true));
+                }
             }
             return 0;
         }
 
         case WM_CLOSE:
             StopWorkerSync();
-            StopNewsThreadSync();
             newsView_.Shutdown();
             DestroyWindow(hwnd_);
             return 0;
 
         case WM_DESTROY:
             KillTimer(hwnd_, TIMER_ANIM_ID);
+            KillTimer(hwnd_, TIMER_STARTUP_ID);
             PostQuitMessage(0);
             return 0;
     }
@@ -526,7 +542,6 @@ void PatcherGuiWindow::OnLButtonUp(POINT pt) {
             if (isRunning_) {
                 OnCancelPatch();
             } else {
-                StartFetchNewsHtml();
                 OnStartPatch();
             }
             break;
@@ -561,10 +576,17 @@ void PatcherGuiWindow::OnMouseWheel(int delta) {
 }
 
 void PatcherGuiWindow::OnStartPatch() {
+    if (hwnd_) {
+        KillTimer(hwnd_, TIMER_STARTUP_ID);
+    }
     if (isRunning_) {
         return;
     }
     StopWorkerSync();
+
+    const auto& tr = GetStrings(cfg_.language);
+    // WebView2 eski yereldeki index.html dosyasini acik tutmasin diye yukleme bildirimine gec
+    newsView_.SetHtmlContent(BuildNoticeHtml(tr.newsLoadingTitle, tr.newsLoadingSub, false));
 
     logs_.clear();
     scrollTopLine_ = 0;
@@ -575,7 +597,7 @@ void PatcherGuiWindow::OnStartPatch() {
 
     viewState_ = PatchProgressState{};
     viewState_.phase = PatchPhase::FetchingManifest;
-    viewState_.statusHeadline = GetStrings(cfg_.language).starting;
+    viewState_.statusHeadline = tr.starting;
     viewState_.releaseTag = cfg_.releaseTag;
 
     SetTimer(hwnd_, TIMER_ANIM_ID, 60, nullptr);
@@ -601,6 +623,16 @@ void PatcherGuiWindow::OnStartPatch() {
                 hasPendingState_ = true;
             }
             PostMessageW(targetHwnd, WM_APP_PATCH_UPDATE, 0, 0);
+        };
+        cb.onIndexUpdated = [this, targetHwnd](bool ok, const std::filesystem::path& localPath, const std::wstring& errMsg) {
+            {
+                std::lock_guard<std::mutex> lk(newsMutex_);
+                pendingIndex_.ready = true;
+                pendingIndex_.ok = ok;
+                pendingIndex_.localPath = localPath;
+                pendingIndex_.errorDetail = errMsg;
+            }
+            PostMessageW(targetHwnd, WM_APP_HTML_LOADED, 0, 0);
         };
 
         const bool ok = RunPatchCycle(cfgCopy, dirCopy, cb, cancelFlag_);
@@ -655,8 +687,20 @@ void PatcherGuiWindow::OnSelectServer(std::size_t index) {
     cfg_.primaryServerIndex = index;
     cfg_.manifestUrl = cfg_.servers[index].manifestUrl;
     cfg_.downloadBaseUrl = cfg_.servers[index].downloadBaseUrl;
+    if (!cfg_.servers[index].manifestFile.empty()) {
+        cfg_.manifestFile = cfg_.servers[index].manifestFile;
+    }
+    if (!cfg_.servers[index].indexFile.empty()) {
+        cfg_.indexFile = cfg_.servers[index].indexFile;
+        if (cfg_.servers[index].indexFile.rfind(L"http://", 0) == 0 ||
+            cfg_.servers[index].indexFile.rfind(L"https://", 0) == 0) {
+            cfg_.indexHtmlUrl = cfg_.servers[index].indexFile;
+        } else {
+            const std::wstring base = NormalizeBaseUrlWithSlash(cfg_.downloadBaseUrl);
+            if (!base.empty()) cfg_.indexHtmlUrl = base + cfg_.indexFile;
+        }
+    }
     SaveConfig(baseDir_, cfg_);
-    StartFetchNewsHtml();
     OnStartPatch();
 }
 
@@ -707,7 +751,6 @@ void PatcherGuiWindow::OnOpenSettings() {
         cfg_ = edited;
         SaveConfig(baseDir_, cfg_);
         SetWindowTextW(hwnd_, cfg_.windowTitle.c_str());
-        StartFetchNewsHtml();
         OnStartPatch();
     }
     UpdateNewsViewPlacement();
@@ -801,144 +844,6 @@ void PatcherGuiWindow::UpdateNewsViewPlacement() {
     const auto l = ComputeLayout();
     newsView_.SetBounds(l.newsArea);
     newsView_.SetVisible(!showLogView_ && newsView_.IsRuntimeAvailable());
-}
-
-void PatcherGuiWindow::StopNewsThreadSync() {
-    newsCancelFlag_.store(true);
-    if (newsThread_.joinable()) {
-        newsThread_.join();
-    }
-}
-
-void PatcherGuiWindow::StartFetchNewsHtml() {
-    StopNewsThreadSync();
-    newsCancelFlag_.store(false);
-
-    const auto& tr = GetStrings(cfg_.language);
-    newsView_.SetHtmlContent(BuildNoticeHtml(tr.newsLoadingTitle, tr.newsLoadingSub, false));
-
-    const auto candidateUrls = GetIndexHtmlCandidateUrls(cfg_);
-    const auto headers = BuildGitHubHeaders(cfg_, false);
-    const std::wstring errTitle = tr.newsErrorTitle;
-    const std::wstring errSub = tr.newsErrorSub;
-    const std::filesystem::path dirCopy = baseDir_;
-    const HWND targetHwnd = hwnd_;
-
-    newsThread_ = std::thread([this, candidateUrls, headers, errTitle, errSub, dirCopy, targetHwnd]() {
-        HttpClient http;
-        std::string htmlRaw;
-        std::wstring usedUrl;
-        std::wstring primaryErr;
-        std::wstring lastErr;
-        std::wstring diskSaveErr;
-        bool loaded = false;
-
-        for (size_t i = 0; i < candidateUrls.size(); ++i) {
-            const auto& url = candidateUrls[i];
-            if (newsCancelFlag_.load(std::memory_order_relaxed)) return;
-            HttpResponse resp;
-            std::wstring err;
-            if (http.DownloadToMemory(url, headers, resp, &newsCancelFlag_, &err, true)) {
-                if (resp.statusCode >= 200 && resp.statusCode < 300 && !resp.body.empty()) {
-                    htmlRaw = std::move(resp.body);
-                    usedUrl = url;
-                    loaded = true;
-                    break;
-                }
-                const std::wstring httpErr = L"HTTP " + std::to_wstring(resp.statusCode) + L" (" + url + L")";
-                if (i == 0) primaryErr = httpErr;
-                if (i == 0 || resp.statusCode != 404 || primaryErr.empty()) {
-                    lastErr = httpErr;
-                }
-            } else {
-                const std::wstring connErr = err + L" (" + url + L")";
-                if (i == 0) primaryErr = connErr;
-                lastErr = connErr;
-            }
-        }
-        if (!loaded && !primaryErr.empty() && lastErr.find(L"HTTP 404") != std::wstring::npos &&
-            primaryErr.find(L"HTTP 404") == std::wstring::npos) {
-            lastErr = primaryErr;
-        }
-
-        if (newsCancelFlag_.load(std::memory_order_relaxed)) return;
-
-        if (loaded && !htmlRaw.empty()) {
-            // Dizinde daha once index.html olsa bile her acilista yenisiyle guncelle
-            WriteFileBytesAtomically(dirCopy / L"index.html", htmlRaw, L".newstmp", &diskSaveErr);
-        }
-
-        auto decodeHtml = [](const std::string& bytes) -> std::wstring {
-            if (bytes.empty()) return {};
-            std::string s = bytes;
-            if (s.size() >= 3 &&
-                static_cast<unsigned char>(s[0]) == 0xEF &&
-                static_cast<unsigned char>(s[1]) == 0xBB &&
-                static_cast<unsigned char>(s[2]) == 0xBF) {
-                s.erase(0, 3);
-            }
-            int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), static_cast<int>(s.size()), nullptr, 0);
-            UINT cp = CP_UTF8;
-            DWORD flags = MB_ERR_INVALID_CHARS;
-            if (needed <= 0) {
-                cp = CP_ACP;
-                flags = 0;
-                needed = MultiByteToWideChar(cp, flags, s.data(), static_cast<int>(s.size()), nullptr, 0);
-            }
-            if (needed <= 0) return {};
-            std::wstring out(static_cast<size_t>(needed), L'\0');
-            MultiByteToWideChar(cp, flags, s.data(), static_cast<int>(s.size()), out.data(), needed);
-            return out;
-        };
-
-        auto injectBaseHref = [](std::wstring& html, const std::wstring& pageUrl) {
-            const std::wstring baseHref = ExtractBaseUrlFromManifestUrl(pageUrl);
-            if (baseHref.empty()) return;
-            std::wstring lower = html;
-            for (wchar_t& c : lower) {
-                if (c >= L'A' && c <= L'Z') c = c - L'A' + L'a';
-            }
-            if (lower.find(L"<base") != std::wstring::npos) return;
-            const size_t headPos = lower.find(L"<head");
-            if (headPos != std::wstring::npos) {
-                const size_t gt = html.find(L'>', headPos);
-                if (gt != std::wstring::npos) {
-                    html.insert(gt + 1, L"<base href=\"" + EscapeHtmlW(baseHref) + L"\">");
-                }
-            }
-        };
-
-        std::wstring finalHtml;
-        if (loaded) {
-            finalHtml = decodeHtml(htmlRaw);
-            if (!finalHtml.empty()) {
-                injectBaseHref(finalHtml, usedUrl);
-            }
-        }
-        if (finalHtml.empty()) {
-            const std::wstring detail = lastErr.empty() ? std::wstring(errSub) : (std::wstring(errSub) + L" [" + lastErr + L"]");
-            finalHtml = BuildNoticeHtml(errTitle, detail, true);
-        }
-
-        {
-            std::lock_guard<std::mutex> lk(newsMutex_);
-            pendingNewsHtml_ = std::move(finalHtml);
-            hasPendingNewsHtml_ = true;
-        }
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (loaded) {
-                pendingLogs_.push_back({LogSeverity::Success, CurrentTimeStamp(), L"index.html: " + usedUrl});
-                if (!diskSaveErr.empty()) {
-                    pendingLogs_.push_back({LogSeverity::Warning, CurrentTimeStamp(), L"index.html (disk): " + diskSaveErr});
-                }
-            } else if (!lastErr.empty()) {
-                pendingLogs_.push_back({LogSeverity::Warning, CurrentTimeStamp(), L"index.html: " + lastErr});
-            }
-        }
-        PostMessageW(targetHwnd, WM_APP_HTML_LOADED, 0, 0);
-        PostMessageW(targetHwnd, WM_APP_PATCH_UPDATE, 0, 0);
-    });
 }
 
 void PatcherGuiWindow::OnPaint() {

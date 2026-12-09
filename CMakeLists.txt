@@ -16,6 +16,7 @@ endif()
 add_library(patcher_core STATIC
     src/config.cpp
     src/crclist_builder.cpp
+    src/diag_logger.cpp
     src/hash_utils.cpp
     src/i18n.cpp
     src/json_mini.cpp
@@ -30,6 +31,8 @@ target_link_libraries(patcher_core PUBLIC
     winhttp
     bcrypt
     shlwapi
+    dnsapi
+    ws2_32
 )
 
 # WebView2 (varsa NuGet onbelleginden statik bagla -> tek .exe korunur)
@@ -60,6 +63,7 @@ target_link_libraries(AutoPatcher PRIVATE
     comctl32
     ole32
     shell32
+    shlwapi
     uxtheme
     version
 )

@@ -92,8 +92,6 @@ private:
     void OnLaunchTarget();
     void DrainWorkerUpdates();
     void StopWorkerSync();
-    void StartFetchNewsHtml();
-    void StopNewsThreadSync();
     void UpdateNewsViewPlacement();
 
     PatcherConfig cfg_;
@@ -110,13 +108,16 @@ private:
     int animTick_ = 0;
     bool showLogView_ = false; // false = index.html Duyurular, true = Islem Gunlugu
 
-    // Gömülü index.html paneli
+    // Gömülü index.html paneli (dizine indirilen dosyadan yuklenir)
+    struct PendingIndexUpdate {
+        bool ready = false;
+        bool ok = false;
+        std::filesystem::path localPath;
+        std::wstring errorDetail;
+    };
     NewsWebView newsView_;
     std::mutex newsMutex_;
-    std::wstring pendingNewsHtml_;
-    bool hasPendingNewsHtml_ = false;
-    std::atomic<bool> newsCancelFlag_{false};
-    std::thread newsThread_;
+    PendingIndexUpdate pendingIndex_;
 
     // Log gorunumu
     std::vector<LogEntry> logs_;

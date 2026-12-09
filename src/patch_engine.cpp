@@ -1,4 +1,5 @@
 #include "patch_engine.hpp"
+#include "diag_logger.hpp"
 #include "github_release.hpp"
 #include "hash_utils.hpp"
 #include "http_client.hpp"
@@ -77,6 +78,18 @@ bool ReplaceFileAtomically(
             outError = L"Çalışan uygulama dosyası yeniden adlandırılamadı (kod " + std::to_wstring(GetLastError()) + L").";
             return false;
         }
+    } else {
+        // Eski dosyayi salt-okunur ozelligini temizleyerek sil, yerine dogrulanmis yeni dosyayi koy
+        const DWORD attrs = GetFileAttributesW(targetFile.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            if (attrs & FILE_ATTRIBUTE_READONLY) {
+                SetFileAttributesW(targetFile.c_str(), attrs & ~FILE_ATTRIBUTE_READONLY);
+            }
+            if (!DeleteFileW(targetFile.c_str())) {
+                outError = L"Eski dosya silinemedi (kod " + std::to_wstring(GetLastError()) + L"). Dosya kullanımda olabilir.";
+                return false;
+            }
+        }
     }
 
     if (!MoveFileExW(tempFile.c_str(), targetFile.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
@@ -105,14 +118,97 @@ std::wstring ServerLabel(size_t idx, const PatchServer& srv, const UiStrings& tr
     return std::wstring(tr.peServerWord) + L" " + std::to_wstring(idx + 1) + (srv.name.empty() ? L"" : (L" (" + srv.name + L")"));
 }
 
+void DeleteLocalFileForce(const std::filesystem::path& p) {
+    if (p.empty()) return;
+    const DWORD attrs = GetFileAttributesW(p.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        if (attrs & FILE_ATTRIBUTE_READONLY) {
+            SetFileAttributesW(p.c_str(), attrs & ~FILE_ATTRIBUTE_READONLY);
+        }
+        if (DeleteFileW(p.c_str())) {
+            DiagLog(DiagLevel::Info, L"CLEAN", L"Silindi: " + p.wstring());
+        } else {
+            DiagLog(DiagLevel::Warn, L"CLEAN", L"Silinemedi: " + p.wstring() + L" err=" + std::to_wstring(GetLastError()));
+        }
+    }
+}
+
+std::wstring SanitizeSingleManifestName(const std::wstring& rawName) {
+    std::wstring clean = rawName;
+    const auto q = clean.find_first_of(L"?#");
+    if (q != std::wstring::npos) {
+        clean.erase(q);
+    }
+    const auto slash = clean.find_last_of(L"/\\");
+    if (slash != std::wstring::npos) {
+        clean = clean.substr(slash + 1);
+    }
+    std::wstring validated;
+    if (clean.empty() || !NormalizeAndValidateRelativePath(clean, validated) || validated.find(L'/') != std::wstring::npos) {
+        return {};
+    }
+    return validated;
+}
+
 } // namespace
 
 void CleanupLeftoverSelfUpdateFiles(const std::filesystem::path& exePath) {
     if (exePath.empty()) return;
     const std::filesystem::path oldPath = std::filesystem::path(exePath.wstring() + L".old");
-    std::error_code ec;
-    if (std::filesystem::exists(oldPath, ec)) {
-        DeleteFileW(oldPath.c_str());
+    DeleteLocalFileForce(oldPath);
+}
+
+void CleanupLocalManifestAndIndex(
+    const std::filesystem::path& baseDir,
+    const PatcherConfig& cfg,
+    bool includeIndexHtml) {
+
+    if (baseDir.empty()) return;
+
+    std::vector<std::wstring> manifestNames = {L"crclist.txt", L"crclsit.txt"};
+    auto addUniqueName = [&](const std::wstring& raw) {
+        const std::wstring clean = SanitizeSingleManifestName(raw);
+        if (clean.empty()) return;
+        for (const auto& existing : manifestNames) {
+            if (_wcsicmp(existing.c_str(), clean.c_str()) == 0) return;
+        }
+        manifestNames.push_back(clean);
+    };
+
+    addUniqueName(cfg.manifestFile);
+    addUniqueName(GetEffectiveManifestUrl(cfg));
+    for (const auto& s : cfg.servers) {
+        addUniqueName(s.manifestFile);
+        addUniqueName(s.manifestUrl);
+    }
+
+    for (const auto& m : manifestNames) {
+        const auto p = baseDir / m;
+        DeleteLocalFileForce(p);
+        DeleteLocalFileForce(std::filesystem::path(p.wstring() + L".patchtmp"));
+    }
+
+    if (includeIndexHtml) {
+        std::vector<std::wstring> htmlNames = {L"index.html"};
+        auto addUniqueHtml = [&](const std::wstring& raw) {
+            const std::wstring clean = SanitizeSingleManifestName(raw);
+            if (clean.empty()) return;
+            for (const auto& existing : htmlNames) {
+                if (_wcsicmp(existing.c_str(), clean.c_str()) == 0) return;
+            }
+            htmlNames.push_back(clean);
+        };
+        addUniqueHtml(cfg.indexFile);
+        addUniqueHtml(GetEffectiveIndexHtmlUrl(cfg));
+        for (const auto& s : cfg.servers) {
+            addUniqueHtml(s.indexFile);
+        }
+        for (const auto& h : htmlNames) {
+            const auto idxPath = baseDir / h;
+            DeleteLocalFileForce(idxPath);
+            DeleteLocalFileForce(std::filesystem::path(idxPath.wstring() + L".newstmp"));
+            DeleteLocalFileForce(std::filesystem::path(idxPath.wstring() + L".patchtmp"));
+        }
     }
 }
 
@@ -123,6 +219,11 @@ bool RunPatchCycle(
     const std::atomic<bool>& cancelFlag) {
 
     auto emitLog = [&](LogSeverity sev, const std::wstring& msg) {
+        DiagLevel dl = DiagLevel::Info;
+        if (sev == LogSeverity::Success) dl = DiagLevel::Ok;
+        else if (sev == LogSeverity::Warning) dl = DiagLevel::Warn;
+        else if (sev == LogSeverity::Error) dl = DiagLevel::Error;
+        DiagLog(dl, L"PATCH", msg);
         if (callbacks.onLog) callbacks.onLog(sev, msg);
     };
     auto emitState = [&](const PatchProgressState& st) {
@@ -153,6 +254,11 @@ bool RunPatchCycle(
     emitLog(LogSeverity::Info, std::wstring(tr.peTargetDir) + targetDir.wstring());
     emitLog(LogSeverity::Info, std::wstring(tr.peServerCount) + std::to_wstring(servers.size()));
 
+    const bool handleIndex = static_cast<bool>(callbacks.onIndexUpdated);
+
+    // Ilk basta bir sey yapmadan dizindeki eski crclist.txt / crclsit.txt / index.html dosyalarini sil
+    CleanupLocalManifestAndIndex(targetDir, cfg, handleIndex);
+
     HttpClient http;
     std::vector<ReleaseInfo> serverReleases(servers.size());
     std::vector<bool> serverReleaseReady(servers.size(), false);
@@ -165,24 +271,7 @@ bool RunPatchCycle(
     bool manifestParseFailed = false;
     std::wstring lastManifestErr;
 
-    auto sanitizeManifestFilename = [](const std::wstring& rawName) -> std::wstring {
-        std::wstring clean = rawName;
-        const auto q = clean.find_first_of(L"?#");
-        if (q != std::wstring::npos) {
-            clean.erase(q);
-        }
-        const auto slash = clean.find_last_of(L"/\\");
-        if (slash != std::wstring::npos) {
-            clean = clean.substr(slash + 1);
-        }
-        std::wstring validated;
-        if (clean.empty() || !NormalizeAndValidateRelativePath(clean, validated) || validated.find(L'/') != std::wstring::npos) {
-            return L"crclist.txt";
-        }
-        return validated;
-    };
-
-    // Asama 1: Secili sunucudan baslayarak crclist.txt dosyasini her acilista yeniden indir (diskte olsa bile)
+    // Adim 1: crclist.txt dosyasini secili sunucudan indir ve dizine kaydet
     for (const std::size_t s : serverOrderInit) {
         if (cancelFlag.load(std::memory_order_relaxed)) {
             emitLog(LogSeverity::Warning, tr.peCancelledLog);
@@ -230,6 +319,11 @@ bool RunPatchCycle(
         if (!ParseManifest(manifestContent, parsedEntries, warnings, err)) {
             manifestParseFailed = true;
             lastManifestErr = err;
+            std::wstring preview = Utf8ToWide(manifestContent.substr(0, std::min<size_t>(manifestContent.size(), 180)));
+            for (wchar_t& c : preview) {
+                if (c == L'\r' || c == L'\n' || c == L'\t') c = L' ';
+            }
+            DiagLog(DiagLevel::Error, L"MANIFEST", L"Parse failed bytes=" + std::to_wstring(manifestContent.size()) + L" err=" + err + L" preview=[" + preview + L"]");
             emitLog(LogSeverity::Warning, srvTag + tr.peManifestParseFail + err);
             continue;
         }
@@ -237,8 +331,8 @@ bool RunPatchCycle(
             emitLog(LogSeverity::Warning, w);
         }
 
-        // Dizinde daha once crclist.txt bulunsa bile yeni indirilen manifest ile guncelle
-        const std::wstring localManifestName = sanitizeManifestFilename(usedManifestName);
+        const std::wstring cleanName = SanitizeSingleManifestName(usedManifestName);
+        const std::wstring localManifestName = cleanName.empty() ? L"crclist.txt" : cleanName;
         std::wstring saveErr;
         if (!WriteFileBytesAtomically(targetDir / localManifestName, manifestContent, L".patchtmp", &saveErr)) {
             emitLog(LogSeverity::Warning, srvTag + localManifestName + L": " + saveErr);
@@ -256,7 +350,87 @@ bool RunPatchCycle(
         break;
     }
 
+    // Adim 2: index.html (veya ayarlanan HTML dosyasi) indir -> dizine kaydet -> arayuzu guncelle
+    bool indexReadyOnDisk = false;
+    std::wstring stage0IndexErr;
+    const std::wstring cfgIdxClean = SanitizeSingleManifestName(cfg.indexFile);
+    std::wstring targetIndexFileName = cfgIdxClean.empty() ? L"index.html" : cfgIdxClean;
+    if (handleIndex) {
+        state.phase = PatchPhase::FetchingManifest;
+        state.statusHeadline = tr.newsLoadingTitle;
+        emitState(state);
+
+        const auto indexUrls = GetIndexHtmlCandidateUrls(cfg);
+        const auto idxHeaders = BuildGitHubHeaders(cfg, false);
+        std::string htmlRaw;
+        std::wstring usedIndexUrl;
+        std::wstring primaryErr;
+        std::wstring lastErr;
+        bool fetched = false;
+
+        for (size_t i = 0; i < indexUrls.size(); ++i) {
+            if (cancelFlag.load(std::memory_order_relaxed)) {
+                emitLog(LogSeverity::Warning, tr.peCancelledLog);
+                return finishWith(false, PatchPhase::Cancelled, tr.cancelled, tr.peCancelledSummary, state);
+            }
+            const auto& url = indexUrls[i];
+            emitLog(LogSeverity::Info, L"index.html: " + url);
+            HttpResponse resp;
+            std::wstring err;
+            if (http.DownloadToMemory(url, idxHeaders, resp, &cancelFlag, &err, true)) {
+                if (resp.statusCode >= 200 && resp.statusCode < 300 && !resp.body.empty()) {
+                    htmlRaw = std::move(resp.body);
+                    usedIndexUrl = url;
+                    fetched = true;
+                    break;
+                }
+                const std::wstring httpErr = L"HTTP " + std::to_wstring(resp.statusCode) + L" (" + url + L")";
+                if (i == 0) primaryErr = httpErr;
+                if (i == 0 || resp.statusCode != 404 || primaryErr.empty()) {
+                    lastErr = httpErr;
+                }
+            } else {
+                if (cancelFlag.load(std::memory_order_relaxed)) {
+                    emitLog(LogSeverity::Warning, tr.peCancelledLog);
+                    return finishWith(false, PatchPhase::Cancelled, tr.cancelled, tr.peCancelledSummary, state);
+                }
+                const std::wstring connErr = err + L" (" + url + L")";
+                if (i == 0) primaryErr = connErr;
+                lastErr = connErr;
+            }
+        }
+        if (!fetched && !primaryErr.empty() && lastErr.find(L"HTTP 404") != std::wstring::npos &&
+            primaryErr.find(L"HTTP 404") == std::wstring::npos) {
+            lastErr = primaryErr;
+        }
+
+        if (fetched && !htmlRaw.empty()) {
+            const std::wstring urlFileName = SanitizeSingleManifestName(usedIndexUrl);
+            if (!urlFileName.empty()) {
+                targetIndexFileName = urlFileName;
+            }
+            const auto localIndexPath = targetDir / targetIndexFileName;
+            std::wstring saveErr;
+            if (WriteFileBytesAtomically(localIndexPath, htmlRaw, L".newstmp", &saveErr)) {
+                indexReadyOnDisk = true;
+                emitLog(LogSeverity::Success, targetIndexFileName + L" -> " + usedIndexUrl + L" (" + FormatBytesSimple(htmlRaw.size()) + L")");
+                callbacks.onIndexUpdated(true, localIndexPath, {});
+            } else {
+                stage0IndexErr = saveErr;
+                emitLog(LogSeverity::Warning, targetIndexFileName + L": " + saveErr);
+            }
+        } else {
+            stage0IndexErr = lastErr;
+            if (!stage0IndexErr.empty()) {
+                emitLog(LogSeverity::Warning, targetIndexFileName + L": " + stage0IndexErr);
+            }
+        }
+    }
+
     if (!gotValidManifest) {
+        if (handleIndex && !indexReadyOnDisk) {
+            callbacks.onIndexUpdated(false, {}, stage0IndexErr);
+        }
         std::wstring shortDetail = lastManifestErr;
         const std::wstring dupPrefix = L"Manifest dosyasi indirilemedi: ";
         if (shortDetail.rfind(dupPrefix, 0) == 0) {
@@ -267,6 +441,20 @@ bool RunPatchCycle(
             : (shortDetail.empty() ? std::wstring(tr.peManifestFailedHeadline) : (std::wstring(tr.peManifestFailedHeadline) + L": " + shortDetail));
         emitLog(LogSeverity::Error, std::wstring(tr.peAllServersFailed) + lastManifestErr);
         return finishWith(false, PatchPhase::Failed, headline, lastManifestErr, state);
+    }
+
+    if (handleIndex && !indexReadyOnDisk) {
+        bool manifestListsIndex = false;
+        for (const auto& entry : entries) {
+            if (_wcsicmp(entry.relativePath.c_str(), targetIndexFileName.c_str()) == 0 ||
+                _wcsicmp(entry.relativePath.c_str(), L"index.html") == 0) {
+                manifestListsIndex = true;
+                break;
+            }
+        }
+        if (!manifestListsIndex) {
+            callbacks.onIndexUpdated(false, {}, stage0IndexErr);
+        }
     }
 
     emitLog(LogSeverity::Info, std::wstring(tr.peTotalEntriesVerify) + std::to_wstring(entries.size()));
@@ -330,6 +518,7 @@ bool RunPatchCycle(
                 } else if (localHash != entry.expectedHash) {
                     needDownload = true;
                     reason = std::wstring(HashAlgorithmName(entry.algorithm)) + L" " + tr.peReasonHashMismatch;
+                    DiagLog(DiagLevel::Info, L"VERIFY", entry.relativePath + L" local=" + Utf8ToWide(localHash) + L" expected=" + Utf8ToWide(entry.expectedHash));
                 }
             }
         }
@@ -359,6 +548,7 @@ bool RunPatchCycle(
     }
 
     // Asama 3: Yedekli sunucu gecisli (failover + Range resume) indirme
+    std::wstring firstFailedHeadline;
     if (!downloadQueue.empty()) {
         state.phase = PatchPhase::DownloadingFiles;
         state.statusHeadline = tr.peDownloadingHeadline;
@@ -530,6 +720,21 @@ bool RunPatchCycle(
                         DeleteFileW(tempPath.c_str());
                         return finishWith(false, PatchPhase::Cancelled, tr.cancelled, tr.peDownloadCancelled, state);
                     }
+                    // Tek sunucuda indirme yarida kaldiysa veya gecici hata olduysa 1 kez daha kaldigi yerden dene
+                    if (!ok && servers.size() == 1 && !retryFromZero &&
+                        lastFailureReason != tr.peHashMismatchErr &&
+                        lastFailureReason.find(L"404") == std::wstring::npos) {
+                        std::uint64_t nextPartial = 0;
+                        if (std::filesystem::exists(tempPath, fsEc) && std::filesystem::is_regular_file(tempPath, fsEc)) {
+                            nextPartial = std::filesystem::file_size(tempPath, fsEc);
+                            if (fsEc) nextPartial = 0;
+                        }
+                        ok = attemptDownloadAndVerify(nextPartial, retryFromZero);
+                        if (cancelFlag.load(std::memory_order_relaxed)) {
+                            DeleteFileW(tempPath.c_str());
+                            return finishWith(false, PatchPhase::Cancelled, tr.cancelled, tr.peDownloadCancelled, state);
+                        }
+                    }
                     if (!ok && retryFromZero) {
                         DeleteFileW(tempPath.c_str());
                         bool dummy = false;
@@ -546,6 +751,12 @@ bool RunPatchCycle(
                         emitLog(LogSeverity::Success,
                                 srvTag + tr.peVerifiedSaved + item.entry.relativePath +
                                 L" (" + FormatBytesSimple(finalDownloadedSize) + L")");
+                        if (handleIndex &&
+                            (_wcsicmp(item.entry.relativePath.c_str(), targetIndexFileName.c_str()) == 0 ||
+                             _wcsicmp(item.entry.relativePath.c_str(), L"index.html") == 0)) {
+                            indexReadyOnDisk = true;
+                            callbacks.onIndexUpdated(true, localPath, {});
+                        }
                         break;
                     }
                 }
@@ -558,6 +769,9 @@ bool RunPatchCycle(
             if (!fileVerifiedAndReplaced) {
                 DeleteFileW(tempPath.c_str());
                 ++state.failedCount;
+                if (firstFailedHeadline.empty()) {
+                    firstFailedHeadline = item.entry.relativePath + L": " + lastFailureReason;
+                }
                 emitLog(LogSeverity::Error, std::wstring(tr.peAllServersDownloadFail) + L" (" + item.entry.relativePath + L"): " + lastFailureReason);
                 continue;
             }
@@ -569,8 +783,15 @@ bool RunPatchCycle(
         }
     }
 
+    if (handleIndex && !indexReadyOnDisk) {
+        callbacks.onIndexUpdated(false, {}, stage0IndexErr);
+    }
+
     if (state.failedCount > 0) {
-        return finishWith(false, PatchPhase::Failed, tr.peFailedHeadline, tr.peCompletedWithErrors, state);
+        const std::wstring headline = firstFailedHeadline.empty()
+            ? std::wstring(tr.peFailedHeadline)
+            : firstFailedHeadline;
+        return finishWith(false, PatchPhase::Failed, headline, tr.peCompletedWithErrors, state);
     }
 
     const std::wstring summary =

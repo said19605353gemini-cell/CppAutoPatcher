@@ -49,6 +49,9 @@ public:
         std::uint64_t resumeFromOffset = 0) const;
 };
 
+// Test amacli DNS fallback override'i (uretim kodunda kullanilmaz; bossa temizler).
+void SetDnsFallbackOverrideForTest(const std::wstring& host, const std::wstring& resolvedIp);
+
 // Bellek icindeki baytlari gecici dosya uzerinden hedef yola atomik olarak yazar.
 bool WriteFileBytesAtomically(
     const std::filesystem::path& targetPath,

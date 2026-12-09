@@ -12,6 +12,8 @@ struct PatchServer {
     std::wstring name;
     std::wstring manifestUrl;
     std::wstring downloadBaseUrl;
+    std::wstring manifestFile; // Bos ise cfg.manifestFile (orn. crclist.txt, tr2.txt) kullanilir
+    std::wstring indexFile;    // Bos ise cfg.indexFile (orn. index.html, duyuru.html) kullanilir
 };
 
 struct PatcherConfig {
@@ -28,7 +30,9 @@ struct PatcherConfig {
         {
             L"Ana Sunucu",
             L"https://github.com/said19605353gemini-cell/autopatcher/releases/download/da/crclist.txt",
-            L"https://github.com/said19605353gemini-cell/autopatcher/releases/download/da/"
+            L"https://github.com/said19605353gemini-cell/autopatcher/releases/download/da/",
+            L"crclist.txt",
+            L"index.html"
         }
     };
     std::size_t primaryServerIndex = 0;
@@ -38,6 +42,7 @@ struct PatcherConfig {
     std::wstring githubRepo = L"autopatcher";
     std::wstring releaseTag = L"da";
     std::wstring manifestFile = L"crclist.txt";
+    std::wstring indexFile = L"index.html";
 
     std::wstring launchExe = L"metin2client.exe";
     std::wstring launchArgs = L"";
@@ -73,6 +78,9 @@ bool IsRepoConfigured(const PatcherConfig& cfg);
 // Etkin Manifest URL, dosya indirme Base URL ve sunucu listesi hesaplamalari
 std::wstring NormalizeBaseUrlWithSlash(std::wstring url);
 std::wstring ExtractBaseUrlFromManifestUrl(const std::wstring& manifestUrl);
+std::wstring ExtractFilenameFromUrl(const std::wstring& url);
+std::wstring NormalizeGitHubReleaseBaseUrl(const std::wstring& url);
+std::wstring NormalizeGitHubReleaseFileUrl(const std::wstring& url, const std::wstring& defaultFilename);
 std::wstring GetEffectiveManifestUrl(const PatcherConfig& cfg);
 std::wstring GetEffectiveDownloadBaseUrl(const PatcherConfig& cfg);
 std::wstring GetEffectiveIndexHtmlUrl(const PatcherConfig& cfg);

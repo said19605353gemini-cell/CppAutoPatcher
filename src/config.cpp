@@ -149,12 +149,13 @@ PatcherConfig LoadConfig(const std::filesystem::path& baseDir) {
 
         if (key == "window_title") cfg.windowTitle = Utf8ToWide(val);
         else if (key == "manifest_url") { cfg.manifestUrl = Utf8ToWide(val); hasManifestUrl = true; }
-        else if (key == "download_base_url") { cfg.downloadBaseUrl = NormalizeBaseUrlWithSlash(Utf8ToWide(val)); hasDownloadBaseUrl = true; }
-        else if (key == "index_url") { cfg.indexHtmlUrl = TrimWide(Utf8ToWide(val)); }
+        else if (key == "download_base_url") { cfg.downloadBaseUrl = NormalizeGitHubReleaseBaseUrl(Utf8ToWide(val)); hasDownloadBaseUrl = true; }
+        else if (key == "index_url") { cfg.indexHtmlUrl = NormalizeGitHubReleaseFileUrl(Utf8ToWide(val), L"index.html"); }
         else if (key == "github_owner") { cfg.githubOwner = Utf8ToWide(val); hasLegacyRepoFields = true; }
         else if (key == "github_repo") { cfg.githubRepo = Utf8ToWide(val); hasLegacyRepoFields = true; }
         else if (key == "release_tag") { cfg.releaseTag = val.empty() ? L"latest" : Utf8ToWide(val); hasLegacyRepoFields = true; }
         else if (key == "manifest_file") { cfg.manifestFile = val.empty() ? L"crclist.txt" : Utf8ToWide(val); hasLegacyRepoFields = true; }
+        else if (key == "index_file") { cfg.indexFile = val.empty() ? L"index.html" : TrimWide(Utf8ToWide(val)); }
         else if (key == "launch_exe") cfg.launchExe = Utf8ToWide(val);
         else if (key == "launch_args") cfg.launchArgs = Utf8ToWide(val);
         else if (key == "config_exe") cfg.configExe = Utf8ToWide(val);
@@ -182,12 +183,20 @@ PatcherConfig LoadConfig(const std::filesystem::path& baseDir) {
                         auto& srv = indexedServers[idx];
                         if (field == "name") srv.name = Utf8ToWide(val);
                         else if (field == "manifest_url") srv.manifestUrl = TrimWide(Utf8ToWide(val));
-                        else if (field == "download_base_url") srv.downloadBaseUrl = NormalizeBaseUrlWithSlash(Utf8ToWide(val));
+                        else if (field == "download_base_url") srv.downloadBaseUrl = NormalizeGitHubReleaseBaseUrl(Utf8ToWide(val));
+                        else if (field == "manifest_file") srv.manifestFile = TrimWide(Utf8ToWide(val));
+                        else if (field == "index_file") srv.indexFile = TrimWide(Utf8ToWide(val));
                     }
                 } catch (...) {
                 }
             }
         }
+    }
+
+    const std::wstring effectiveManifestName = cfg.manifestFile.empty() ? L"crclist.txt" : cfg.manifestFile;
+    const std::wstring effectiveIndexName = cfg.indexFile.empty() ? L"index.html" : cfg.indexFile;
+    if (hasManifestUrl && !cfg.manifestUrl.empty()) {
+        cfg.manifestUrl = NormalizeGitHubReleaseFileUrl(cfg.manifestUrl, effectiveManifestName);
     }
 
     if (hasLegacyRepoFields && !hasManifestUrl) {
@@ -203,13 +212,21 @@ PatcherConfig LoadConfig(const std::filesystem::path& baseDir) {
         cfg.servers.clear();
         int num = 1;
         for (auto& [idx, srv] : indexedServers) {
+            const std::wstring srvMName = srv.manifestFile.empty() ? effectiveManifestName : srv.manifestFile;
+            if (!srv.manifestUrl.empty()) {
+                srv.manifestUrl = NormalizeGitHubReleaseFileUrl(srv.manifestUrl, srvMName);
+            }
             if (srv.manifestUrl.empty() && !srv.downloadBaseUrl.empty()) {
-                const std::wstring mfile = cfg.manifestFile.empty() ? L"crclist.txt" : cfg.manifestFile;
-                srv.manifestUrl = srv.downloadBaseUrl + mfile;
+                srv.manifestUrl = srv.downloadBaseUrl + srvMName;
             }
             if (srv.downloadBaseUrl.empty() && !srv.manifestUrl.empty()) {
                 srv.downloadBaseUrl = ExtractBaseUrlFromManifestUrl(srv.manifestUrl);
             }
+            if (srv.manifestFile.empty() && !srv.manifestUrl.empty()) {
+                srv.manifestFile = ExtractFilenameFromUrl(srv.manifestUrl);
+            }
+            if (srv.manifestFile.empty()) srv.manifestFile = srvMName;
+            if (srv.indexFile.empty()) srv.indexFile = effectiveIndexName;
             if (!srv.manifestUrl.empty() || !srv.downloadBaseUrl.empty()) {
                 if (srv.name.empty()) {
                     srv.name = L"Sunucu " + std::to_wstring(num);
@@ -224,6 +241,12 @@ PatcherConfig LoadConfig(const std::filesystem::path& baseDir) {
             }
             cfg.manifestUrl = cfg.servers[cfg.primaryServerIndex].manifestUrl;
             cfg.downloadBaseUrl = cfg.servers[cfg.primaryServerIndex].downloadBaseUrl;
+            if (!cfg.servers[cfg.primaryServerIndex].manifestFile.empty()) {
+                cfg.manifestFile = cfg.servers[cfg.primaryServerIndex].manifestFile;
+            }
+            if (!cfg.servers[cfg.primaryServerIndex].indexFile.empty()) {
+                cfg.indexFile = cfg.servers[cfg.primaryServerIndex].indexFile;
+            }
         }
     } else if (hasManifestUrl || hasDownloadBaseUrl || hasLegacyRepoFields) {
         cfg.servers.clear();
@@ -231,6 +254,8 @@ PatcherConfig LoadConfig(const std::filesystem::path& baseDir) {
         primary.name = L"Ana Sunucu";
         primary.manifestUrl = GetEffectiveManifestUrl(cfg);
         primary.downloadBaseUrl = GetEffectiveDownloadBaseUrl(cfg);
+        primary.manifestFile = effectiveManifestName;
+        primary.indexFile = effectiveIndexName;
         if (!primary.manifestUrl.empty() || !primary.downloadBaseUrl.empty()) {
             cfg.servers.push_back(std::move(primary));
         }
@@ -261,6 +286,7 @@ bool SaveConfig(const std::filesystem::path& baseDir, const PatcherConfig& cfg) 
         << "github_repo=" << WideToUtf8(cfg.githubRepo) << "\n"
         << "release_tag=" << WideToUtf8(cfg.releaseTag) << "\n"
         << "manifest_file=" << WideToUtf8(cfg.manifestFile) << "\n"
+        << "index_file=" << WideToUtf8(cfg.indexFile) << "\n"
         << "launch_exe=" << WideToUtf8(cfg.launchExe) << "\n"
         << "launch_args=" << WideToUtf8(cfg.launchArgs) << "\n"
         << "config_exe=" << WideToUtf8(cfg.configExe) << "\n"
@@ -275,7 +301,9 @@ bool SaveConfig(const std::filesystem::path& baseDir, const PatcherConfig& cfg) 
         const size_t n = i + 1;
         out << "server_" << n << "_name=" << WideToUtf8(effServers[i].name) << "\n"
             << "server_" << n << "_manifest_url=" << WideToUtf8(effServers[i].manifestUrl) << "\n"
-            << "server_" << n << "_download_base_url=" << WideToUtf8(effServers[i].downloadBaseUrl) << "\n";
+            << "server_" << n << "_download_base_url=" << WideToUtf8(effServers[i].downloadBaseUrl) << "\n"
+            << "server_" << n << "_manifest_file=" << WideToUtf8(effServers[i].manifestFile) << "\n"
+            << "server_" << n << "_index_file=" << WideToUtf8(effServers[i].indexFile) << "\n";
     }
 
     if (!cfg.githubToken.empty()) {
@@ -322,6 +350,53 @@ std::wstring ExtractBaseUrlFromManifestUrl(const std::wstring& manifestUrl) {
         return {};
     }
     return s.substr(0, slash + 1);
+}
+
+std::wstring ExtractFilenameFromUrl(const std::wstring& url) {
+    std::wstring s = TrimWide(url);
+    if (s.empty()) return {};
+    const auto qpos = s.find_first_of(L"?#");
+    if (qpos != std::wstring::npos) {
+        s.resize(qpos);
+    }
+    if (s.empty() || s.back() == L'/') {
+        return {};
+    }
+    const auto schemePos = s.find(L"://");
+    const size_t minSearch = (schemePos == std::wstring::npos) ? 0 : (schemePos + 3);
+    const auto slash = s.rfind(L'/');
+    if (slash == std::wstring::npos || slash < minSearch) {
+        return {};
+    }
+    return s.substr(slash + 1);
+}
+
+std::wstring NormalizeGitHubReleaseBaseUrl(const std::wstring& url) {
+    const std::wstring trimmed = TrimWide(url);
+    if (trimmed.empty()) return {};
+    std::wstring owner, repo, tag, mfile;
+    if (TryParseGitHubReleaseUrl(trimmed, owner, repo, tag, mfile) && mfile.empty() && !tag.empty()) {
+        const std::wstring scheme = (trimmed.rfind(L"http://", 0) == 0) ? L"http://" : L"https://";
+        if (EqualsIgnoreCaseW(tag, L"latest")) {
+            return scheme + L"github.com/" + owner + L"/" + repo + L"/releases/latest/download/";
+        }
+        return scheme + L"github.com/" + owner + L"/" + repo + L"/releases/download/" + tag + L"/";
+    }
+    return NormalizeBaseUrlWithSlash(trimmed);
+}
+
+std::wstring NormalizeGitHubReleaseFileUrl(const std::wstring& url, const std::wstring& defaultFilename) {
+    const std::wstring trimmed = TrimWide(url);
+    if (trimmed.empty()) return {};
+    const std::wstring fallbackName = defaultFilename.empty() ? L"crclist.txt" : defaultFilename;
+    std::wstring owner, repo, tag, mfile;
+    if (TryParseGitHubReleaseUrl(trimmed, owner, repo, tag, mfile) && mfile.empty() && !tag.empty()) {
+        return NormalizeGitHubReleaseBaseUrl(trimmed) + fallbackName;
+    }
+    if (trimmed.back() == L'/') {
+        return trimmed + fallbackName;
+    }
+    return trimmed;
 }
 
 std::wstring GetEffectiveManifestUrl(const PatcherConfig& cfg) {
@@ -371,17 +446,40 @@ std::wstring GetEffectiveDownloadBaseUrl(const PatcherConfig& cfg) {
     return base + L"/" + cfg.githubOwner + L"/" + cfg.githubRepo + L"/releases/download/" + cfg.releaseTag + L"/";
 }
 
+std::wstring ResolveServerIndexUrl(const std::wstring& baseUrl, const std::wstring& indexFile) {
+    const std::wstring trimmedFile = TrimWide(indexFile);
+    if (trimmedFile.rfind(L"http://", 0) == 0 || trimmedFile.rfind(L"https://", 0) == 0) {
+        return trimmedFile;
+    }
+    const std::wstring base = NormalizeGitHubReleaseBaseUrl(baseUrl);
+    if (base.empty()) return {};
+    const std::wstring fname = trimmedFile.empty() ? L"index.html" : trimmedFile;
+    return base + fname;
+}
+
 std::wstring GetEffectiveIndexHtmlUrl(const PatcherConfig& cfg) {
     const std::wstring direct = TrimWide(cfg.indexHtmlUrl);
+    const auto servers = GetEffectiveServers(cfg);
+    if (!servers.empty()) {
+        const std::size_t idx = (cfg.primaryServerIndex < servers.size()) ? cfg.primaryServerIndex : 0;
+        const std::wstring srvIdxFile = servers[idx].indexFile.empty() ? (cfg.indexFile.empty() ? L"index.html" : cfg.indexFile) : servers[idx].indexFile;
+        const std::wstring srvUrl = ResolveServerIndexUrl(servers[idx].downloadBaseUrl, srvIdxFile);
+        if (!srvUrl.empty() && direct.empty()) {
+            return srvUrl;
+        }
+    }
     if (!direct.empty()) {
-        return direct;
+        const std::wstring defIdx = cfg.indexFile.empty() ? L"index.html" : cfg.indexFile;
+        return NormalizeGitHubReleaseFileUrl(direct, defIdx);
     }
     const std::wstring base = GetEffectiveDownloadBaseUrl(cfg);
-    return base.empty() ? std::wstring() : (base + L"index.html");
+    const std::wstring defIdx = cfg.indexFile.empty() ? L"index.html" : cfg.indexFile;
+    return base.empty() ? std::wstring() : (base + defIdx);
 }
 
 std::vector<std::wstring> GetIndexHtmlCandidateUrls(const PatcherConfig& cfg) {
     std::vector<std::wstring> urls;
+    const std::wstring defIdx = cfg.indexFile.empty() ? L"index.html" : cfg.indexFile;
     auto addUnique = [&](const std::wstring& u) {
         const std::wstring t = TrimWide(u);
         if (t.empty()) return;
@@ -391,13 +489,23 @@ std::vector<std::wstring> GetIndexHtmlCandidateUrls(const PatcherConfig& cfg) {
         urls.push_back(t);
     };
 
-    addUnique(cfg.indexHtmlUrl);
     const auto servers = GetEffectiveServers(cfg);
-    for (const auto idx : GetOrderedServerIndices(cfg)) {
-        const std::wstring base = NormalizeBaseUrlWithSlash(servers[idx].downloadBaseUrl);
-        if (!base.empty()) {
-            addUnique(base + L"index.html");
+    const auto order = GetOrderedServerIndices(cfg);
+
+    // Secili aktif sunucu ozel bir index dosya adi kullaniyorsa once o dosyanin adresini dene
+    if (!order.empty() && !servers.empty()) {
+        const auto& activeSrv = servers[order.front()];
+        const std::wstring activeIdx = activeSrv.indexFile.empty() ? defIdx : activeSrv.indexFile;
+        if (activeIdx != L"index.html") {
+            addUnique(ResolveServerIndexUrl(activeSrv.downloadBaseUrl, activeIdx));
         }
+    }
+
+    addUnique(NormalizeGitHubReleaseFileUrl(cfg.indexHtmlUrl, defIdx));
+
+    for (const auto idx : order) {
+        const std::wstring srvIdx = servers[idx].indexFile.empty() ? defIdx : servers[idx].indexFile;
+        addUnique(ResolveServerIndexUrl(servers[idx].downloadBaseUrl, srvIdx));
     }
     return urls;
 }
@@ -417,18 +525,30 @@ std::vector<std::size_t> GetOrderedServerIndices(const PatcherConfig& cfg) {
 std::vector<PatchServer> GetEffectiveServers(const PatcherConfig& cfg) {
     std::vector<PatchServer> result;
     const std::wstring fallbackManifestName = cfg.manifestFile.empty() ? L"crclist.txt" : cfg.manifestFile;
+    const std::wstring fallbackIndexName = cfg.indexFile.empty() ? L"index.html" : cfg.indexFile;
 
     auto addClean = [&](PatchServer srv) {
         srv.name = TrimWide(srv.name);
-        srv.manifestUrl = TrimWide(srv.manifestUrl);
-        srv.downloadBaseUrl = NormalizeBaseUrlWithSlash(srv.downloadBaseUrl);
+        srv.manifestFile = TrimWide(srv.manifestFile);
+        srv.indexFile = TrimWide(srv.indexFile);
+        const std::wstring effMFile = srv.manifestFile.empty() ? fallbackManifestName : srv.manifestFile;
+        const std::wstring effIFile = srv.indexFile.empty() ? fallbackIndexName : srv.indexFile;
+
+        srv.downloadBaseUrl = NormalizeGitHubReleaseBaseUrl(srv.downloadBaseUrl);
+        srv.manifestUrl = NormalizeGitHubReleaseFileUrl(srv.manifestUrl, effMFile);
 
         if (srv.manifestUrl.empty() && !srv.downloadBaseUrl.empty()) {
-            srv.manifestUrl = srv.downloadBaseUrl + fallbackManifestName;
+            srv.manifestUrl = srv.downloadBaseUrl + effMFile;
         }
         if (srv.downloadBaseUrl.empty() && !srv.manifestUrl.empty()) {
             srv.downloadBaseUrl = ExtractBaseUrlFromManifestUrl(srv.manifestUrl);
         }
+        if (srv.manifestFile.empty() && !srv.manifestUrl.empty()) {
+            srv.manifestFile = ExtractFilenameFromUrl(srv.manifestUrl);
+        }
+        if (srv.manifestFile.empty()) srv.manifestFile = effMFile;
+        if (srv.indexFile.empty()) srv.indexFile = effIFile;
+
         if (srv.manifestUrl.empty() && srv.downloadBaseUrl.empty()) {
             return;
         }
@@ -436,7 +556,9 @@ std::vector<PatchServer> GetEffectiveServers(const PatcherConfig& cfg) {
             srv.name = L"Sunucu " + std::to_wstring(result.size() + 1);
         }
         for (const auto& existing : result) {
-            if (existing.manifestUrl == srv.manifestUrl && existing.downloadBaseUrl == srv.downloadBaseUrl) {
+            if (existing.manifestUrl == srv.manifestUrl &&
+                existing.downloadBaseUrl == srv.downloadBaseUrl &&
+                existing.indexFile == srv.indexFile) {
                 return;
             }
         }
@@ -451,7 +573,7 @@ std::vector<PatchServer> GetEffectiveServers(const PatcherConfig& cfg) {
         const std::wstring m = GetEffectiveManifestUrl(cfg);
         const std::wstring b = GetEffectiveDownloadBaseUrl(cfg);
         if (!m.empty() || !b.empty()) {
-            addClean({L"Ana Sunucu", m, b});
+            addClean({L"Ana Sunucu", m, b, fallbackManifestName, fallbackIndexName});
         }
     }
 
@@ -461,14 +583,24 @@ std::vector<PatchServer> GetEffectiveServers(const PatcherConfig& cfg) {
 PatcherConfig MakeServerConfig(const PatcherConfig& baseCfg, const PatchServer& server) {
     PatcherConfig c = baseCfg;
     c.servers = {server};
-    c.manifestUrl = TrimWide(server.manifestUrl);
-    c.downloadBaseUrl = NormalizeBaseUrlWithSlash(server.downloadBaseUrl);
+    if (!TrimWide(server.manifestFile).empty()) c.manifestFile = TrimWide(server.manifestFile);
+    if (!TrimWide(server.indexFile).empty()) c.indexFile = TrimWide(server.indexFile);
+    const std::wstring mfileFallback = c.manifestFile.empty() ? L"crclist.txt" : c.manifestFile;
+    const std::wstring ifileFallback = c.indexFile.empty() ? L"index.html" : c.indexFile;
+
+    c.downloadBaseUrl = NormalizeGitHubReleaseBaseUrl(server.downloadBaseUrl);
+    c.manifestUrl = NormalizeGitHubReleaseFileUrl(server.manifestUrl, mfileFallback);
     if (c.manifestUrl.empty() && !c.downloadBaseUrl.empty()) {
-        const std::wstring mfile = c.manifestFile.empty() ? L"crclist.txt" : c.manifestFile;
-        c.manifestUrl = c.downloadBaseUrl + mfile;
+        c.manifestUrl = c.downloadBaseUrl + mfileFallback;
     }
     if (c.downloadBaseUrl.empty() && !c.manifestUrl.empty()) {
         c.downloadBaseUrl = ExtractBaseUrlFromManifestUrl(c.manifestUrl);
+    }
+    if (!server.indexFile.empty()) {
+        const std::wstring srvIdxUrl = ResolveServerIndexUrl(c.downloadBaseUrl, server.indexFile);
+        if (!srvIdxUrl.empty()) c.indexHtmlUrl = srvIdxUrl;
+    } else if (c.indexHtmlUrl.empty() && !c.downloadBaseUrl.empty()) {
+        c.indexHtmlUrl = c.downloadBaseUrl + ifileFallback;
     }
 
     std::wstring owner, repo, tag, mfile;
@@ -533,6 +665,8 @@ bool TryParseGitHubReleaseUrl(
             if (parts.size() >= 6) outManifestFile = parts[5];
         } else if (parts.size() >= 5 && parts[3] == L"tag") {
             outTag = parts[4];
+        } else if (parts.size() == 4 && parts[3] == L"latest") {
+            outTag = L"latest";
         }
     }
 

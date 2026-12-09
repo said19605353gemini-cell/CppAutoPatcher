@@ -57,6 +57,7 @@ struct PatchProgressState {
 struct PatchCallbacks {
     std::function<void(LogSeverity severity, const std::wstring& message)> onLog;
     std::function<void(const PatchProgressState& state)> onProgress;
+    std::function<void(bool ok, const std::filesystem::path& localIndexPath, const std::wstring& errorMsg)> onIndexUpdated;
     std::function<void(bool success, const std::wstring& summary)> onFinished;
 };
 
@@ -69,5 +70,11 @@ bool RunPatchCycle(
 
 // Onceki kendi-kendini-guncelleme isleminden kalan *.old dosyalarini temizler.
 void CleanupLeftoverSelfUpdateFiles(const std::filesystem::path& exePath);
+
+// Program acilisinda veya yenilemeden once dizindeki eski index.html / crclist.txt / crclsit.txt dosyalarini siler.
+void CleanupLocalManifestAndIndex(
+    const std::filesystem::path& baseDir,
+    const PatcherConfig& cfg,
+    bool includeIndexHtml = true);
 
 } // namespace patcher

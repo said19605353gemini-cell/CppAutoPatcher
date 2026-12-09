@@ -1,79 +1,139 @@
-# C++ GUI AutoPatcher (GitHub Releases + SHA Doğrulamalı)
+# CppAutoPatcher — C++20 GUI AutoPatcher & CrclistGenerator
 
-Native C++20 ve Win32 + GDI+ + WinHTTP + Windows CNG (`BCrypt`) ile geliştirilmiş, **tek dosya (`.exe`) olarak bağımsız çalışabilen** modern koyu temalı autopatcher.
+Modern koyu temalı, **tek dosya (`.exe`) olarak harici runtime gerektirmeden (`/MT`)** çalışan native Windows **C++20 GUI AutoPatcher** ve yardımcı **Crclist Oluşturucu** araçları.
 
-## Özellikler
+Win32 API, GDI+, WinHTTP, WinDNS, Windows CNG (`BCrypt`) ve statik WebView2 yükleyici (`WebView2LoaderStatic.lib`) kullanılarak geliştirilmiştir.
 
-- **GitHub Releases Entegrasyonu:** Açılışta doğrudan GitHub Release üzerinden `crclist.txt` (veya `crclsit.txt`) dosyasını indirir.
-- **Esnek Manifest Formatı:**
-  - `pack/root.pack/<sha256>` *(önerilen ve varsayılan format)*
-  - `pack/root.pack|<sha256>` veya `pack/root.pack|<sha256>|<boyut>`
-  - `<sha256>  pack/root.pack` (`sha256sum` formatı)
-- **SHA Doğrulama:** Windows CNG (`BCrypt`) ile SHA-256 (ayrıca uzunluğa göre otomatik algılanan SHA-1, SHA-512, MD5) akışlı (streaming) doğrulama. Büyük `.pack` dosyalarını RAM'i şişirmeden hızlıca doğrular.
-- **Güvenli Güncelleme:**
-  - Path traversal (`..`, mutlak yollar, Windows ayrılmış isimler) engellenir.
-  - Eksik veya SHA değeri uyuşmayan dosyalar önce `.patchtmp` olarak indirilir, **indirilen dosyanın SHA değeri doğrulandıktan sonra** hedefin üzerine atomik olarak yazılır.
-  - Alt klasörler (`pack/`, `data/` vb.) otomatik oluşturulur.
-  - GitHub 302 yönlendirmeleri (`release-assets.githubusercontent.com`) tam desteklenir.
-- **Modern Koyu Arayüz & Ayarlar Penceresi:**
-  - Çift tamponlamalı, DPI uyumlu GDI+ karanlık arayüz.
-  - Ayarlar penceresinden tek tıkla URL yapıştırıp (`https://github.com/kullanici/repo/releases/download/da/crclist.txt`) alanları otomatik doldurabilme (`patcher.ini` olarak kaydedilir).
-- **Yardımcı Araç (`CrclistGen.exe`):** Oyun/istemci klasörünüzü tarayıp otomatik `crclist.txt` oluşturur ve isterseniz GitHub Release'e yüklenecek dosyaları tek klasöre toplar.
+---
 
-## Nasıl Kullanılır?
+## Öne Çıkan Özellikler
 
-### 1. Derleme (CMake + Visual Studio)
+### 1. Sadece Exe Dizini, Önceden Temizlik ve Sıralı Güncelleme Akışı
+`AutoPatcher.exe` tüm ayarları, geçici dosyaları, logları ve indirdiği paketleri **kendi bulunduğu klasörün içinde** tutar; başka bir sistem klasörüne veri yazmaz. Açılışta veya sol alttaki **Yenile** butonuna basıldığında her zaman şu sıra izlenir:
 
-```powershell
-cmake -S . -B build
-cmake --build build --config Release
+1. **Eski dosyaları temizleme:** Dizindeki önceki manifest (`crclist.txt` vb.) ve duyuru (`index.html` vb.) dosyaları silinir.
+2. **Güncel manifesti indirme:** Sunucudan yapılandırılmış liste dosyası (`crclist.txt` veya sunucuya özel örn. `tr2.txt`) HTTP önbelleği atlanarak (`WINHTTP_FLAG_REFRESH` + `Cache-Control: no-cache`) taze olarak indirilir ve exe dizinine yazılır.
+3. **Duyuru HTML sayfasını indirme ve arayüzü güncelleme:** Sunucudan yapılandırılmış HTML dosyası (`index.html` veya örn. `duyuru.html`) exe dizinine indirilir ve gömülü WebView2 **Duyurular** paneli doğrudan yerelden (`file:///`) güncellenir.
+4. **SHA-256 doğrulama ve atomik güncelleme:** Manifestteki tüm dosyalar streaming `BCrypt` SHA-256 ile kontrol edilir. Eksik veya hash değeri uyuşmayan dosyalar önce `.patchtmp` olarak indirilir; indirilen verinin hash'i doğrulandıktan sonra eski dosyanın (`READONLY` özniteliği gerekirse kaldırılıp silinerek) yerine atomik olarak taşınır.
+
+### 2. Ağ ve DNS Dayanıklılığı
+- GitHub Releases `302` yönlendirmeleri (`github.com` → `release-assets.githubusercontent.com`) tam desteklenir.
+- Proxy önceliklendirmesi ve bağlantı kesilmelerinde çoklu deneme uygulanır.
+- Windows `dnscache` negatif önbelleği veya sorunlu IPv6 DNS sunucuları nedeniyle `ERROR_WINHTTP_NAME_NOT_RESOLVED` (`kod=12007`) hatası alındığında `WinDNS` (`DnsQuery_W`) üzerinden sistem DNS, Cloudflare (`1.1.1.1`) ve Google (`8.8.8.8`) IPv4 A kaydı çözülür; WinHTTP bu isteği gerçek TLS SNI ve Schannel sertifika doğrulamasını bozmadan çözülen IPv4 üzerinden tamamlar.
+
+### 3. Çoklu Sunucu, Kişiselleştirme ve Çoklu Dil
+- **Sunucu Seçimi & Yedek (Failover) + `HTTP 206` Devam:** Alt çubuktaki sunucu butonları ile sunucu seçilebilir. Bir sunucudan indirilemeyen veya yarıda kesilen dosya sıradaki ayna (mirror) sunucudan destekleniyorsa kaldığı yerden (`Range`) devam eder.
+- **Sunucuya Özel Dosya Adları:** Her sunucu için taban URL (örn. `.../releases/download/da/` veya `.../releases/tag/da`) yanı sıra ayrı liste adı (örn. `tr2.txt`) ve duyuru HTML adı (örn. `duyuru.html`) atanabilir. Hızlı seçim butonları (`crclist.txt`, `index.html`) ayar ekranında yer alır.
+- **Özelleştirilebilir Çalıştırıcılar:** `OYUNU BAŞLAT` (varsayılan `metin2client.exe`) ve `Oyun Ayarları` (varsayılan `config.exe`) için hedef `.exe` adları GUI'den ayarlanabilir.
+- **8 Dil Desteği:** Üst çubuktaki butonlardan arayüz dili anında değiştirilebilir: `TR`, `EN`, `DE`, `ES`, `PL`, `RO`, `PT`, `RU`.
+- **Kalıcı Yapılandırma (`patcher.ini`):** Arayüzde seçilen son dil, son aktif sunucu ve tüm ayarlar otomatik olarak exe yanındaki `patcher.ini` dosyasına kaydedilir.
+- **Tanı ve Çökme Kaydı (`syserr` + minidump):** Her oturumda exe klasörüne detaylı zaman damgalı `autopatcher_syserr.txt` yazılır; beklenmeyen çökmelerde `autopatcher_crash.dmp` oluşturulur.
+
+### 4. Yardımcı Araçlar (`CrclistGenerator.exe` ve `CrclistGen.exe`)
+- **`CrclistGenerator.exe` (GUI):** Oyun klasörünü seçerek (veya sürükle-bırak yaparak) alt klasörlerdeki tüm dosyaların SHA-256 değerlerini hesaplar, tabloda listeler, `crclist.txt` (veya istediğiniz adla) oluşturur ve isteğe bağlı olarak GitHub Release'e yüklenecek tüm dosyaları tek yükleme klasörüne toplar.
+- **`CrclistGen.exe` (CLI):** Otomasyon ve batch script'ler için aynı manifest üretimini komut satırından gerçekleştirir.
+
+---
+
+## Proje Dosya Yapısı
+
+```text
+CppAutoPatcher/
+├── CMakeLists.txt              # CMake + /MT statik CRT + statik WebView2 yapılandırması
+├── index.html                  # Örnek duyuru sayfası şablonu
+├── src/
+│   ├── main_gui.cpp            # AutoPatcher.exe giriş noktası
+│   ├── gui_window.*            # Ana pencere, butonlar, ilerleme çubuğu, GDI+ koyu tema
+│   ├── news_webview.*          # Gömülü WebView2 duyuru görüntüleyici
+│   ├── settings_dialog.*       # Ayarlar ve Sunucu Ekle/Düzenle pencereleri
+│   ├── patch_engine.*          # Temizlik, sıralı indirme, doğrulama ve atomik değiştirme
+│   ├── github_release.*        # Doğrudan Release URL ve GitHub API istemcisi
+│   ├── http_client.*           # WinHTTP + WinDNS fallback + Range resume + atomik yazım
+│   ├── manifest.*              # Çoklu manifest formatı ve path traversal güvenliği
+│   ├── hash_utils.*            # Windows CNG (BCrypt) akışlı SHA-256 / SHA-1 / SHA-512 / MD5
+│   ├── config.*                # patcher.ini okuma/yazma ve GitHub Release URL normalleştirme
+│   ├── diag_logger.*           # Kalıcı autopatcher_syserr.txt ve minidump yakalayıcı
+│   ├── i18n.*                  # 8 dil arayüz metinleri
+│   ├── crclist_builder.*       # Klasör tarama ve manifest üretme motoru
+│   ├── crclist_gen_gui.cpp     # CrclistGenerator.exe (GUI)
+│   └── crclist_gen_main.cpp    # CrclistGen.exe (CLI)
+└── tests/
+    └── test_main.cpp           # Yerel HTTP mock sunucusu ile uçtan uca birim testleri
 ```
 
-Derleme sonrası çıktılar `build\Release\` içinde oluşur:
-- `AutoPatcher.exe` (oyun klasörüne koyacağınız ana GUI program)
-- `CrclistGenerator.exe` (klasör seçip görsel arayüzle `crclist.txt` ve release dosyaları oluşturan GUI araç)
-- `CrclistGen.exe` (komut satırı / otomasyon için manifest oluşturucu)
-- `PatcherTests.exe` (otomatik testler)
+---
 
-### 2. `crclist.txt` Oluşturma (GUI veya CLI ile)
+## Kurulum ve Derleme
+
+### Gereksinimler
+- Windows 10/11 + Windows SDK (`10.0.20348+` / `10.0.26100.0`)
+- Visual Studio 2022 (`MSVC` C++20) ve CMake (`3.20+`)
+- *(Opsiyonel ama önerilen)* NuGet önbelleğinde `Microsoft.Web.WebView2` (`CMakeLists.txt` `$ENV{USERPROFILE}/.nuget/packages/microsoft.web.webview2/*/build/native` yolundan statik `.lib` dosyasını otomatik bulur)
+
+### Derleme Komutları
+```powershell
+cmake -S . -B build
+cmake --build build --config Release --parallel
+```
+
+Derleme çıktıları `build\Release\` klasöründe oluşur:
+- `AutoPatcher.exe` — Son kullanıcı oyun klasörüne konacak bağımsız autopatcher
+- `CrclistGenerator.exe` — Yönetici için GUI tabanlı liste oluşturucu
+- `CrclistGen.exe` — Yönetici için CLI liste oluşturucu
+- `PatcherTests.exe` — Otomatik test çalıştırıcısı
+
+### Testleri Çalıştırma
+```powershell
+ctest --test-dir build -C Release --output-on-failure
+```
+
+---
+
+## Nasıl Kullanılır? (Adım Adım Rehber)
+
+### Adım 1: Pack ve Oyun Dosyalarını Tarayıp `crclist.txt` Üretme
 
 **GUI ile (`CrclistGenerator.exe`):**
-1. `CrclistGenerator.exe` programını açın.
-2. **Klasör Seç...** ile oyun/pack klasörünüzü seçin (veya klasörü pencereye sürükleyip bırakın).
-3. İsterseniz **"Release asset'lerini bu klasöre de topla"** kutucuğunu işaretleyin; böylece GitHub Release'e yüklenecek tüm dosyalar (`crclist.txt`, `root.pack` vb.) tek klasöre kopyalanır.
-4. **Tara ve crclist.txt Oluştur** butonuna tıklayın; tüm pack yolları ve SHA-256 değerleri tabloda listelenir ve `crclist.txt` kaydedilir.
+1. `CrclistGenerator.exe` uygulamasını açın.
+2. **Klasör Seç...** butonu ile oyun istemcinizin klasörünü (örneğin içinde `pack\root.pack`, `metin2client.exe` bulunan dizini) seçin.
+3. **Release asset'lerini bu klasöre de topla** seçeneğini işaretlerseniz GitHub Release'e yüklenecek tüm dosyalar (`crclist.txt`, `root.pack` vb.) tek klasörde hazırlanır.
+4. **Tara ve Oluştur** butonuna tıklayın.
 
-**Komut satırı ile (`CrclistGen.exe`):**
-Oyun dosyalarınızın bulunduğu klasör (örneğin `C:\OyunIstemci` içinde `pack\root.pack`, `client.exe` vb.) için:
-
+**Komut Satırı ile (`CrclistGen.exe`):**
 ```powershell
 .\build\Release\CrclistGen.exe C:\OyunIstemci C:\ReleaseUpload\crclist.txt --copy-assets C:\ReleaseUpload
 ```
 
-Bu komut:
-1. `C:\ReleaseUpload\crclist.txt` dosyasını şu formatta üretir:
+Üretilen `crclist.txt` (varsayılan) formatı:
+```text
+pack/root.pack/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+metin2client.exe/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+```
+> Desteklenen diğer manifest satır formatları: `yol|<hash>`, `yol|<hash>|<boyut>` ve `<hash>  yol`.
+
+### Adım 2: GitHub Release Üzerinden Dosyaları Yayınlama
+1. GitHub deponuzda **Releases → Draft a new release** bölümüne girin ve bir etiket verin (örneğin `da` veya `v1.0`).
+2. `C:\ReleaseUpload\` içindeki `crclist.txt`, pack dosyaları (`root.pack`, vb.) ve duyuru sayfası olan [index.html](index.html) dosyasını **Release assets** alanına sürükleyip yayınlayın.
+3. Örnek taban adresiniz artık şudur:
    ```text
-   pack/root.pack/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-   client.exe/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+   https://github.com/KULLANICI/REPO/releases/download/da/
    ```
-2. Tüm dosyaları (`root.pack`, `client.exe` vb.) `C:\ReleaseUpload\` içine toplar.
+   *(Ayarlar'a `/releases/tag/da` bağlantısını yapıştırsanız bile program otomatik olarak `/releases/download/da/` formatına çevirir.)*
 
-### 3. GitHub Release Oluşturma
+### Adım 3: `AutoPatcher.exe` Yapılandırması ve Dağıtımı
+1. `AutoPatcher.exe` dosyasını oyun klasörünüze (`metin2client.exe` ve `config.exe` ile aynı dizine) kopyalayın.
+2. Program açıldığında alt kısımdaki **Ayarlar (`⚙`)** ikonuna tıklayın:
+   - **Sunucu Listesi / Ekle:** Sunucu adını ve indirme taban URL'sini (`.../releases/download/da/`) ekleyin. Birden fazla ayna (mirror) sunucu eklerseniz sırayla yedekli çalışır.
+   - **Liste/CRC Dosyası:** Varsayılan `crclist.txt` veya kendi özel adınızı (ör. `tr2.txt`) girin.
+   - **Duyuru HTML Dosyası:** Varsayılan `index.html` veya özel HTML dosya adını (ör. `duyuru.html`) girin.
+   - **Oyun Exe / Ayar Exe:** Başlatılacak dosya adlarını belirleyin.
+3. **Kaydet ve Güncelle** butonuna basın. Ayarlar exe yanındaki `patcher.ini` dosyasına kalıcı olarak yazılır ve güncelleme başlatılır.
+4. Dağıtım yaparken oyun klasörüne yalnızca `AutoPatcher.exe` + yapılandırdığınız `patcher.ini` dosyasını koymanız yeterlidir.
 
-1. GitHub deponuzda **Releases -> Draft a new release** bölümüne girin.
-2. Tag olarak örneğin `da` (veya `v1.0`) verin.
-3. `C:\ReleaseUpload\` içindeki `crclist.txt`, `root.pack` gibi dosyalar ile birlikte duyuru sayfası olan [index.html](index.html) dosyasını da release asset alanına yükleyip yayınlayın.
-4. Artık `.../releases/download/da/crclist.txt`, `.../releases/download/da/index.html` ve `.../releases/download/da/root.pack` erişilebilir olur.
+---
 
-### 4. AutoPatcher Yapılandırması (Duyurular, Çoklu Sunucu, Exe İsimleri ve Çoklu Dil)
-
-`AutoPatcher.exe` ana menüsünde:
-- **Duyurular** sekmesi açılışta `https://github.com/said19605353gemini-cell/autopatcher/releases/download/da/index.html` adresinden `index.html` sayfasını indirip gömülü WebView2 panelinde görüntüler (**İşlem Günlüğü** sekmesine tıklayarak doğrulama loglarını görebilirsiniz).
-- **OYUNU BAŞLAT** butonu varsayılan olarak `metin2client.exe` dosyasını başlatır.
-- **Oyun Ayarları** butonu varsayılan olarak `config.exe` dosyasını açar.
-- Üst başlıktaki **8 dil butonuna (`TR`, `EN`, `DE`, `ES`, `PL`, `RO`, `PT`, `RU`)** tıklayarak arayüz dilini anında değiştirebilirsiniz.
-- Alt çubuktaki **sunucu butonlarına** tıklayarak aktif indirme sunucusunu seçebilir; **`⚙`** ikonuyla sunucu ekleyip sıralayabilir, `.exe` ve `index.html` adreslerini yönetebilirsiniz.
-- **Otomatik Devam (Failover + Range Resume):** Sunuculardan biri cevap vermezse veya indirme yarıda kesilirse sıradaki sunucudan (`HTTP 206` destekliyorsa kaldığı yerden) otomatik devam eder.
-  - **Exe İsimleri:** Başlatılacak oyun `.exe` (`launch_exe`, varsayılan `metin2client.exe`) ve oyun ayar `.exe` (`config_exe`, varsayılan `config.exe`) isimlerini GUI'den değiştirebilirsiniz.
-
-Tüm ayarlar `AutoPatcher.exe` yanındaki `patcher.ini` dosyasına kaydedilir. İsterseniz derleme öncesi varsayılanları [src/config.hpp](src/config.hpp) içinden de belirleyebilirsiniz.
+## Sorun Giderme (`autopatcher_syserr.txt`)
+Herhangi bir indirme, erişim veya çalıştırma sorununda `AutoPatcher.exe` ile aynı klasörde oluşan `autopatcher_syserr.txt` dosyasını kontrol edin:
+- Hangi sunucu ve hop'un denendiğini (`[HTTP]`, `[HTTP_MEM]`, `[HTTP_FILE]`),
+- DNS yedek çözümlemesini (`[DNS]`),
+- Dosya doğrulama/değiştirme adımlarını (`[PATCH]`) milisaniye ve sayısal hata kodlarıyla (`[kod=...]`) doğrudan görebilirsiniz.

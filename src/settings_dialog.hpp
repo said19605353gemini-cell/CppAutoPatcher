@@ -15,6 +15,7 @@ bool ShowSingleServerEditor(
     const wchar_t* title,
     AppLanguage lang,
     const std::wstring& fallbackManifestName,
+    const std::wstring& fallbackIndexName,
     PatchServer& inOutServer);
 
 } // namespace patcher

@@ -13,3 +13,6 @@ out/
 *.patchtmp
 *.newstmp
 *.old
+*_syserr.txt
+*_syserr.old.txt
+*.dmp

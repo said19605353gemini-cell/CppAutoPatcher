@@ -152,6 +152,7 @@ struct UiStrings {
     const wchar_t* dlgLblLaunchExe;
     const wchar_t* dlgLblConfigExe;
     const wchar_t* dlgLblWinTitle;
+    const wchar_t* dlgLblManifestFile;
     const wchar_t* dlgLblIndexUrl;
     const wchar_t* dlgLblLanguage;
     const wchar_t* dlgLblToken;
@@ -169,6 +170,7 @@ struct UiStrings {
     const wchar_t* srvLblName;
     const wchar_t* srvLblManifest;
     const wchar_t* srvLblBase;
+    const wchar_t* srvLblIndexFile;
     const wchar_t* srvBtnDerive;
     const wchar_t* srvTip;
     const wchar_t* srvBtnOk;

@@ -305,32 +305,82 @@ bool DownloadManifestFromRelease(
 
     std::wstring primaryErr;
     std::wstring lastErr;
-    for (size_t i = 0; i < candidateUrls.size(); ++i) {
-        const auto& url = candidateUrls[i];
+    bool primaryTransportFailed = false;
+
+    auto tryCandidate = [&](size_t idx, bool& outTransportOk, int& outStatus, std::wstring& outStepErr) -> bool {
+        outTransportOk = false;
+        outStatus = 0;
+        outStepErr.clear();
+
+        const auto& url = candidateUrls[idx];
         if (logCb) {
             logCb(L"Manifest indiriliyor: " + url);
         }
         HttpResponse resp;
         std::wstring err;
         if (!http.DownloadToMemory(url, dlHeaders, resp, cancelFlag, &err, true)) {
-            if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) {
-                if (outError) *outError = err;
-                return false;
-            }
-            if (i == 0) primaryErr = err;
-            lastErr = err;
-            continue;
+            outStepErr = err;
+            return false;
         }
+        outTransportOk = true;
+        outStatus = resp.statusCode;
         if (resp.statusCode >= 200 && resp.statusCode < 300) {
             outManifestContent = std::move(resp.body);
             const auto slash = url.find_last_of(L'/');
             outUsedManifestName = (slash == std::wstring::npos) ? url : url.substr(slash + 1);
             return true;
         }
-        const std::wstring httpErr = L"HTTP " + std::to_wstring(resp.statusCode) + L" (" + url + L")";
-        if (i == 0) primaryErr = httpErr;
-        if (i == 0 || resp.statusCode != 404 || primaryErr.empty()) {
-            lastErr = httpErr;
+        outStepErr = L"HTTP " + std::to_wstring(resp.statusCode) + L" (" + url + L")";
+        return false;
+    };
+
+    for (size_t i = 0; i < candidateUrls.size(); ++i) {
+        bool transportOk = false;
+        int statusCode = 0;
+        std::wstring stepErr;
+        if (tryCandidate(i, transportOk, statusCode, stepErr)) {
+            return true;
+        }
+        if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) {
+            if (outError) *outError = stepErr;
+            return false;
+        }
+        if (!transportOk) {
+            if (i == 0) {
+                primaryTransportFailed = true;
+                primaryErr = stepErr;
+            }
+            lastErr = stepErr;
+            continue;
+        }
+
+        if (i == 0) {
+            primaryErr = stepErr;
+            lastErr = stepErr;
+        } else {
+            if (statusCode != 404 || primaryErr.empty()) {
+                lastErr = stepErr;
+            }
+            // Yedek aday sunucuya ulastiysa (orn. 404 donduyse) asil manifesti bir kez daha dene
+            if (primaryTransportFailed && !candidateUrls.empty()) {
+                primaryTransportFailed = false;
+                bool retryTransportOk = false;
+                int retryStatus = 0;
+                std::wstring retryErr;
+                if (tryCandidate(0, retryTransportOk, retryStatus, retryErr)) {
+                    return true;
+                }
+                if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) {
+                    if (outError) *outError = retryErr;
+                    return false;
+                }
+                if (!retryErr.empty()) {
+                    primaryErr = retryErr;
+                    if (retryTransportOk && retryStatus != 404) {
+                        lastErr = retryErr;
+                    }
+                }
+            }
         }
     }
 

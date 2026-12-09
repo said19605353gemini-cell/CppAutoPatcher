@@ -1,7 +1,9 @@
 #include "news_webview.hpp"
+#include "diag_logger.hpp"
 
 #include <shellapi.h>
 #include <shlobj.h>
+#include <shlwapi.h>
 
 #ifdef PATCHER_HAS_WEBVIEW2
 #include <wrl.h>
@@ -16,18 +18,37 @@ struct NewsWebView::Impl {
     bool visible = true;
     bool runtimeAvailable = false;
     bool ready = false;
-    std::wstring pendingHtml;
+    std::wstring pendingContent;
+    bool pendingIsUrl = false;
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 
 #ifdef PATCHER_HAS_WEBVIEW2
     Microsoft::WRL::ComPtr<ICoreWebView2Controller> controller;
     Microsoft::WRL::ComPtr<ICoreWebView2> webview;
     EventRegistrationToken navStartingToken{};
+    EventRegistrationToken navCompletedToken{};
     bool hasNavToken = false;
+    bool hasNavCompToken = false;
 #endif
 };
 
 namespace {
+
+std::wstring PathToFileUriW(const std::filesystem::path& p) {
+    if (p.empty()) return {};
+    std::error_code ec;
+    const std::filesystem::path absPath = std::filesystem::absolute(p, ec);
+    const std::wstring winPath = ec ? p.wstring() : absPath.wstring();
+    DWORD cap = static_cast<DWORD>(winPath.size() * 3 + 32);
+    if (cap < 2084U) cap = 2084U;
+    std::wstring uri(cap, L'\0');
+    DWORD len = cap;
+    if (SUCCEEDED(UrlCreateFromPathW(winPath.c_str(), uri.data(), &len, 0))) {
+        uri.resize(wcslen(uri.c_str()));
+        return uri;
+    }
+    return {};
+}
 
 #ifdef PATCHER_HAS_WEBVIEW2
 std::wstring GetWebViewUserDataFolder() {
@@ -69,6 +90,14 @@ bool NewsWebView::Initialize(HWND parentHwnd, const RECT& initialBounds) {
     return false;
 #else
     const std::wstring userDataFolder = GetWebViewUserDataFolder();
+    LPWSTR verStr = nullptr;
+    const HRESULT verHr = GetAvailableCoreWebView2BrowserVersionString(nullptr, &verStr);
+    if (SUCCEEDED(verHr) && verStr) {
+        DiagLog(DiagLevel::Info, L"WEBVIEW2", L"Runtime version=" + std::wstring(verStr) + L" userData=" + userDataFolder);
+        CoTaskMemFree(verStr);
+    } else {
+        DiagLog(DiagLevel::Warn, L"WEBVIEW2", L"Runtime check failed hr=0x" + std::to_wstring(static_cast<unsigned long>(verHr)));
+    }
     Impl* rawImpl = impl_.get();
     std::shared_ptr<bool> alive = impl_->alive;
 
@@ -79,6 +108,7 @@ bool NewsWebView::Initialize(HWND parentHwnd, const RECT& initialBounds) {
         Microsoft::WRL::Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
             [rawImpl, alive](HRESULT envResult, ICoreWebView2Environment* env) -> HRESULT {
                 if (!*alive || FAILED(envResult) || !env) {
+                    DiagLog(DiagLevel::Error, L"WEBVIEW2", L"CreateEnvironment callback failed hr=" + std::to_wstring(static_cast<long>(envResult)));
                     return S_OK;
                 }
                 env->CreateCoreWebView2Controller(
@@ -86,8 +116,10 @@ bool NewsWebView::Initialize(HWND parentHwnd, const RECT& initialBounds) {
                     Microsoft::WRL::Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                         [rawImpl, alive](HRESULT ctrlResult, ICoreWebView2Controller* controller) -> HRESULT {
                             if (!*alive || FAILED(ctrlResult) || !controller) {
+                                DiagLog(DiagLevel::Error, L"WEBVIEW2", L"CreateController failed hr=" + std::to_wstring(static_cast<long>(ctrlResult)));
                                 return S_OK;
                             }
+                            DiagLog(DiagLevel::Ok, L"WEBVIEW2", L"Controller initialized successfully.");
 
                             rawImpl->controller = controller;
                             controller->get_CoreWebView2(&rawImpl->webview);
@@ -133,13 +165,35 @@ bool NewsWebView::Initialize(HWND parentHwnd, const RECT& initialBounds) {
                                         }).Get(),
                                     &rawImpl->navStartingToken);
                                 rawImpl->hasNavToken = true;
+
+                                rawImpl->webview->add_NavigationCompleted(
+                                    Microsoft::WRL::Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                                        [](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                                            if (!args) return S_OK;
+                                            BOOL ok = FALSE;
+                                            COREWEBVIEW2_WEB_ERROR_STATUS errStatus = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                                            args->get_IsSuccess(&ok);
+                                            args->get_WebErrorStatus(&errStatus);
+                                            DiagLog(
+                                                ok ? DiagLevel::Ok : DiagLevel::Warn,
+                                                L"WEBVIEW2",
+                                                std::wstring(L"NavigationCompleted isSuccess=") + (ok ? L"1" : L"0") +
+                                                    L" webErrStatus=" + std::to_wstring(static_cast<int>(errStatus)));
+                                            return S_OK;
+                                        }).Get(),
+                                    &rawImpl->navCompletedToken);
+                                rawImpl->hasNavCompToken = true;
                             }
 
                             controller->put_Bounds(rawImpl->bounds);
                             controller->put_IsVisible(rawImpl->visible ? TRUE : FALSE);
 
-                            if (rawImpl->webview && !rawImpl->pendingHtml.empty()) {
-                                rawImpl->webview->NavigateToString(rawImpl->pendingHtml.c_str());
+                            if (rawImpl->webview && !rawImpl->pendingContent.empty()) {
+                                if (rawImpl->pendingIsUrl) {
+                                    rawImpl->webview->Navigate(rawImpl->pendingContent.c_str());
+                                } else {
+                                    rawImpl->webview->NavigateToString(rawImpl->pendingContent.c_str());
+                                }
                             }
                             return S_OK;
                         }).Get());
@@ -170,10 +224,27 @@ void NewsWebView::SetVisible(bool visible) {
 }
 
 void NewsWebView::SetHtmlContent(const std::wstring& html) {
-    impl_->pendingHtml = html;
+    impl_->pendingContent = html;
+    impl_->pendingIsUrl = false;
 #ifdef PATCHER_HAS_WEBVIEW2
     if (impl_->webview && !html.empty()) {
         impl_->webview->NavigateToString(html.c_str());
+    }
+#endif
+}
+
+void NewsWebView::NavigateToFile(const std::filesystem::path& localHtmlPath) {
+    const std::wstring fileUri = PathToFileUriW(localHtmlPath);
+    if (fileUri.empty()) {
+        DiagLog(DiagLevel::Warn, L"WEBVIEW2", L"NavigateToFile gecersiz yol: " + localHtmlPath.wstring());
+        return;
+    }
+    DiagLog(DiagLevel::Info, L"WEBVIEW2", L"NavigateToFile uri=" + fileUri);
+    impl_->pendingContent = fileUri;
+    impl_->pendingIsUrl = true;
+#ifdef PATCHER_HAS_WEBVIEW2
+    if (impl_->webview) {
+        impl_->webview->Navigate(fileUri.c_str());
     }
 #endif
 }
@@ -185,6 +256,10 @@ void NewsWebView::Shutdown() {
     if (impl_->webview && impl_->hasNavToken) {
         impl_->webview->remove_NavigationStarting(impl_->navStartingToken);
         impl_->hasNavToken = false;
+    }
+    if (impl_->webview && impl_->hasNavCompToken) {
+        impl_->webview->remove_NavigationCompleted(impl_->navCompletedToken);
+        impl_->hasNavCompToken = false;
     }
     if (impl_->controller) {
         impl_->controller->Close();

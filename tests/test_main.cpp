@@ -5,6 +5,7 @@
 
 #include "config.hpp"
 #include "crclist_builder.hpp"
+#include "diag_logger.hpp"
 #include "github_release.hpp"
 #include "hash_utils.hpp"
 #include "http_client.hpp"
@@ -71,6 +72,7 @@ public:
         size_t simulateTruncateAfterBytes = 0; // >0 ise Content-Length tam gonderilir ama erken kesilir
         bool supportRange = false;
         int transient503Count = 0; // >0 ise ilk N istekte HTTP 503 doner, sonra normal yanit verir
+        int transientDropCount = 0; // >0 ise ilk N istekte yanit gondermeden baglantiyi keser (transport hatasi simulasyonu)
     };
 
     explicit MockReleaseHttpServer(std::map<std::string, RouteResponse> routes)
@@ -122,6 +124,15 @@ public:
         return L"http://127.0.0.1:" + std::to_wstring(port_);
     }
 
+    uint16_t Port() const {
+        return port_;
+    }
+
+    void SetRoute(const std::string& path, RouteResponse resp) {
+        std::lock_guard<std::mutex> lk(mu_);
+        routes_[path] = std::move(resp);
+    }
+
     int GetHitCount(const std::string& path) {
         std::lock_guard<std::mutex> lk(mu_);
         return hits_[path];
@@ -150,13 +161,17 @@ private:
                     : "/";
 
                 RouteResponse resp;
+                bool dropConnection = false;
                 {
                     std::lock_guard<std::mutex> lk(mu_);
                     ++hits_[path];
                     lastRequests_[path] = req;
                     auto it = routes_.find(path);
                     if (it != routes_.end()) {
-                        if (it->second.transient503Count > 0) {
+                        if (it->second.transientDropCount > 0) {
+                            --it->second.transientDropCount;
+                            dropConnection = true;
+                        } else if (it->second.transient503Count > 0) {
                             --it->second.transient503Count;
                             resp.status = 503;
                             resp.body = "Temporary Unavailable";
@@ -167,6 +182,11 @@ private:
                         resp.status = 404;
                         resp.body = "Not Found";
                     }
+                }
+
+                if (dropConnection) {
+                    closesocket(client);
+                    continue;
                 }
 
                 std::ostringstream raw;
@@ -599,7 +619,233 @@ void TestFreshManifestAndIndexRefreshAndRetry() {
           "index.html atomically overwrites existing disk file");
     CHECK(ReadTextFile(testDir / L"index.html") == indexV1, "local index.html updated on disk");
 
+    // GitHub release klasor URL'si (sonda '/' olmadan) ayristirma kontrolu
+    std::wstring po, pr, pt, pm;
+    CHECK(patcher::TryParseGitHubReleaseUrl(
+              L"https://github.com/said19605353gemini-cell/autopatcher/releases/download/da",
+              po, pr, pt, pm) && pt == L"da" && pm.empty(),
+          "parse bare tag download URL without trailing slash");
+
     srv.Stop();
+
+    // Eksik asset (HTTP 404) durumunda hata basliginin doğrudan dosya adini ve sebebini gosterdigini dogrula
+    std::map<std::string, MockReleaseHttpServer::RouteResponse> errRoutes;
+    errRoutes["/da/crclist.txt"] = {200, "missing_client.exe/" + Sha256OfString("abc") + "\n", ""};
+    MockReleaseHttpServer errSrv(errRoutes);
+    CHECK(errSrv.Start(), "error headline server start");
+    patcher::PatcherConfig errCfg;
+    errCfg.useGitHubApi = false;
+    errCfg.servers = {{L"Ana", errSrv.BaseUrl() + L"/da/crclist.txt", errSrv.BaseUrl() + L"/da/"}};
+    patcher::PatchProgressState errState;
+    patcher::PatchCallbacks errCb;
+    errCb.onProgress = [&](const patcher::PatchProgressState& st) { errState = st; };
+    CHECK(!patcher::RunPatchCycle(errCfg, testDir, errCb, cancel), "missing asset fails");
+    CHECK(errState.statusHeadline.find(L"missing_client.exe") != std::wstring::npos &&
+              errState.statusHeadline.find(L"404") != std::wstring::npos,
+          "failure headline includes filename and HTTP 404 reason");
+    errSrv.Stop();
+
+    // Acilis oncesi index.html, crclist.txt ve crclsit.txt temizligi testi
+    WriteTextFile(testDir / L"index.html", "old_index");
+    WriteTextFile(testDir / L"crclist.txt", "old_crc");
+    WriteTextFile(testDir / L"crclsit.txt", "old_crc_typo");
+    patcher::CleanupLocalManifestAndIndex(testDir, cfg, true);
+    CHECK(!fs::exists(testDir / L"index.html"), "startup cleanup removes index.html");
+    CHECK(!fs::exists(testDir / L"crclist.txt"), "startup cleanup removes crclist.txt");
+    CHECK(!fs::exists(testDir / L"crclsit.txt"), "startup cleanup removes crclsit.txt");
+
+    // GitHub releases/tag/da ve releases/latest URL otomatik donusumu testi
+    const std::wstring tagUrl = L"https://github.com/said19605353gemini-cell/autopatcher/releases/tag/da";
+    CHECK(patcher::NormalizeGitHubReleaseBaseUrl(tagUrl) ==
+              L"https://github.com/said19605353gemini-cell/autopatcher/releases/download/da/",
+          "tag URL normalizes to download base URL");
+    CHECK(patcher::NormalizeGitHubReleaseFileUrl(tagUrl, L"crclist.txt") ==
+              L"https://github.com/said19605353gemini-cell/autopatcher/releases/download/da/crclist.txt",
+          "tag URL normalizes to crclist download URL");
+    CHECK(patcher::NormalizeGitHubReleaseFileUrl(tagUrl, L"index.html") ==
+              L"https://github.com/said19605353gemini-cell/autopatcher/releases/download/da/index.html",
+          "tag URL normalizes to index.html download URL");
+    CHECK(patcher::NormalizeGitHubReleaseBaseUrl(L"https://github.com/u/r/releases/latest") ==
+              L"https://github.com/u/r/releases/latest/download/",
+          "releases/latest normalizes to releases/latest/download/");
+
+    // crclist.txt -> index.html indirme -> arayuz onIndexUpdated -> salt-okunur eski dosyayi silip yerine koyma testi
+    std::map<std::string, MockReleaseHttpServer::RouteResponse> unifiedRoutes;
+    const std::string unifiedHtml = "<html><head><meta charset='UTF-8'></head><body>Unified Index</body></html>";
+    const std::string roPackNew = "NEW_PACK_REPLACED_READONLY";
+    unifiedRoutes["/da/index.html"] = {200, unifiedHtml, ""};
+    unifiedRoutes["/da/ro.pack"] = {200, roPackNew, ""};
+    unifiedRoutes["/da/crclist.txt"] = {
+        200,
+        "index.html/" + Sha256OfString(unifiedHtml) + "\npack/ro.pack/" + Sha256OfString(roPackNew) + "\n",
+        ""};
+    MockReleaseHttpServer unifiedSrv(unifiedRoutes);
+    CHECK(unifiedSrv.Start(), "unified index + crclist server start");
+
+    patcher::PatcherConfig unifiedCfg;
+    unifiedCfg.useGitHubApi = false;
+    unifiedCfg.indexHtmlUrl = unifiedSrv.BaseUrl() + L"/da/index.html";
+    unifiedCfg.servers = {{L"Ana", unifiedSrv.BaseUrl() + L"/da/crclist.txt", unifiedSrv.BaseUrl() + L"/da/"}};
+
+    WriteTextFile(testDir / L"index.html", "OLD_INDEX_MUST_BE_DELETED");
+    WriteTextFile(testDir / L"crclist.txt", "OLD_CRC_MUST_BE_DELETED");
+    WriteTextFile(testDir / L"pack/ro.pack", "OLD_READONLY_PACK");
+    SetFileAttributesW((testDir / L"pack/ro.pack").c_str(), FILE_ATTRIBUTE_READONLY);
+
+    bool sawIndexLoadingHeadline = false;
+    bool gotIndexCallback = false;
+    bool callbackFileMatched = false;
+    fs::path notifiedPath;
+    patcher::PatchCallbacks unifiedCb;
+    unifiedCb.onProgress = [&](const patcher::PatchProgressState& st) {
+        if (st.statusHeadline == patcher::GetStrings(unifiedCfg.language).newsLoadingTitle) {
+            sawIndexLoadingHeadline = true;
+        }
+    };
+    unifiedCb.onIndexUpdated = [&](bool ok, const fs::path& localPath, const std::wstring&) {
+        gotIndexCallback = ok;
+        notifiedPath = localPath;
+        callbackFileMatched = fs::exists(localPath) && (ReadTextFile(localPath) == unifiedHtml);
+    };
+    CHECK(patcher::RunPatchCycle(unifiedCfg, testDir, unifiedCb, cancel), "unified index+crclist cycle succeeds");
+    CHECK(sawIndexLoadingHeadline, "progress showed index.html loading step");
+    CHECK(gotIndexCallback && callbackFileMatched, "onIndexUpdated points to fresh local index.html in directory");
+    CHECK(notifiedPath == (testDir / L"index.html"), "index.html saved directly inside target directory");
+    CHECK(ReadTextFile(testDir / L"pack/ro.pack") == roPackNew, "read-only old pack deleted and replaced cleanly");
+    CHECK(unifiedSrv.GetHitCount("/da/index.html") == 1, "index.html already up to date in Stage 2 after download");
+    SetFileAttributesW((testDir / L"pack/ro.pack").c_str(), FILE_ATTRIBUTE_NORMAL);
+    unifiedSrv.Stop();
+
+    // Tani logu (autopatcher_syserr.txt) testi
+    const fs::path diagDir = testDir / L"diag_test";
+    patcher::InitDiagLogger(diagDir, false);
+    patcher::DiagLog(patcher::DiagLevel::Error, L"HTTP", L"Sample diagnostic error line [kod=12007]");
+    patcher::ShutdownDiagLogger();
+    const std::string syserrTxt = ReadTextFile(diagDir / L"autopatcher_syserr.txt");
+    CHECK(syserrTxt.find("[ERR  ] [HTTP] Sample diagnostic error line [kod=12007]") != std::string::npos,
+          "autopatcher_syserr.txt records exact timestamped diagnostic line");
+
+    // Ayni taban URL altinda farkli liste/HTML dosya adlari (tr2.txt + duyuru2.html) testi
+    std::map<std::string, MockReleaseHttpServer::RouteResponse> customRoutes;
+    const std::string tr2Html = "<html><body>TR2 Duyuru</body></html>";
+    const std::string tr2Pack = "TR2_PACK_PAYLOAD";
+    customRoutes["/da/crclist.txt"] = {200, "pack/tr2.pack/" + Sha256OfString("OTHER") + "\n", ""};
+    customRoutes["/da/index.html"] = {200, "<html><body>TR1</body></html>", ""};
+    customRoutes["/da/tr2.txt"] = {200, "pack/tr2.pack/" + Sha256OfString(tr2Pack) + "\n", ""};
+    customRoutes["/da/duyuru2.html"] = {200, tr2Html, ""};
+    customRoutes["/da/tr2.pack"] = {200, tr2Pack, ""};
+    MockReleaseHttpServer customSrv(customRoutes);
+    CHECK(customSrv.Start(), "custom filenames server start");
+
+    patcher::PatcherConfig customCfg;
+    customCfg.useGitHubApi = false;
+    customCfg.servers = {
+        {L"TR1", L"", customSrv.BaseUrl() + L"/da/", L"crclist.txt", L"index.html"},
+        {L"TR2", L"", customSrv.BaseUrl() + L"/da/", L"tr2.txt", L"duyuru2.html"}
+    };
+    customCfg.primaryServerIndex = 1;
+    CHECK(patcher::SaveConfig(testDir, customCfg), "save custom per-server filenames ini");
+    const auto loadedCustom = patcher::LoadConfig(testDir);
+    CHECK(loadedCustom.servers.size() == 2, "both servers kept even with same base URL");
+    CHECK(loadedCustom.servers[1].manifestFile == L"tr2.txt", "server 2 manifestFile == tr2.txt");
+    CHECK(loadedCustom.servers[1].indexFile == L"duyuru2.html", "server 2 indexFile == duyuru2.html");
+
+    fs::path customIdxPath;
+    bool customIdxOk = false;
+    patcher::PatchCallbacks customCb;
+    customCb.onIndexUpdated = [&](bool ok, const fs::path& lp, const std::wstring&) {
+        customIdxOk = ok;
+        customIdxPath = lp;
+    };
+    CHECK(patcher::RunPatchCycle(loadedCustom, testDir, customCb, cancel), "custom filenames patch cycle succeeds");
+    CHECK(customIdxOk && customIdxPath == (testDir / L"duyuru2.html"), "duyuru2.html downloaded and passed to UI");
+    CHECK(ReadTextFile(testDir / L"duyuru2.html") == tr2Html, "duyuru2.html content saved cleanly");
+    CHECK(ReadTextFile(testDir / L"tr2.txt").find("pack/tr2.pack") != std::string::npos, "tr2.txt saved cleanly");
+    CHECK(ReadTextFile(testDir / L"pack/tr2.pack") == tr2Pack, "tr2.pack downloaded and verified via tr2.txt");
+    customSrv.Stop();
+
+    fs::remove_all(testDir);
+}
+
+void TestDnsFallbackAndPrimaryManifestRecovery() {
+    const fs::path testDir = fs::temp_directory_path() / L"cpp_autopatcher_test_dns_recovery";
+    fs::remove_all(testDir);
+    fs::create_directories(testDir);
+    patcher::InitDiagLogger(testDir, false);
+
+    const std::string htmlPayload = "<html><body>Redirected Hop2 OK</body></html>";
+    const std::string packPayload = "DNS_FALLBACK_PACK_DATA";
+    const std::string manifestPayload = "pack/root.pack/" + Sha256OfString(packPayload) + "\n";
+
+    std::map<std::string, MockReleaseHttpServer::RouteResponse> routes;
+    routes["/assets/index.html"] = {200, htmlPayload, ""};
+    routes["/da/root.pack"] = {200, packPayload, ""};
+    MockReleaseHttpServer::RouteResponse transientManifest{200, manifestPayload, ""};
+    transientManifest.transientDropCount = 4; // Ilk manifest denemesi 4 transport hatasi alip crclsit 404 sonrasi kurtarilmali
+    routes["/da/crclist.txt"] = transientManifest;
+
+    MockReleaseHttpServer srv(routes);
+    CHECK(srv.Start(), "dns/recovery mock server start");
+
+    srv.SetRoute(
+        "/da/index.html",
+        {302, "", "http://hop2-dns-bypass.invalid:" + std::to_string(srv.Port()) + "/assets/index.html"});
+
+    patcher::SetDnsFallbackOverrideForTest(L"dns-bypass-test.invalid", L"127.0.0.1");
+    patcher::SetDnsFallbackOverrideForTest(L"hop2-dns-bypass.invalid", L"127.0.0.1");
+
+    patcher::HttpClient http;
+    std::atomic<bool> cancel{false};
+    patcher::HttpResponse resp;
+    std::wstring err;
+    const std::wstring url =
+        L"http://dns-bypass-test.invalid:" + std::to_wstring(srv.Port()) + L"/da/index.html";
+    const bool memOk = http.DownloadToMemory(url, {}, resp, &cancel, &err, true);
+    if (!memOk || resp.statusCode != 200) {
+        std::wcerr << L"[DIAG mem] err=" << err << L" status=" << resp.statusCode << L"\n";
+    }
+    CHECK(memOk && resp.statusCode == 200, "WinHTTP DNS fallback across redirect hops succeeds");
+    CHECK(resp.body == htmlPayload, "WinHTTP DNS fallback body matches redirected target");
+
+    const fs::path packOut = testDir / L"root.pack";
+    int dlStatus = 0;
+    const std::wstring fileUrl =
+        L"http://dns-bypass-test.invalid:" + std::to_wstring(srv.Port()) + L"/da/root.pack";
+    const bool fileOk = http.DownloadToFile(fileUrl, {}, packOut, dlStatus, nullptr, &cancel, &err, 0);
+    if (!fileOk || dlStatus != 200) {
+        std::wcerr << L"[DIAG file] err=" << err << L" status=" << dlStatus << L"\n";
+    }
+    CHECK(fileOk && dlStatus == 200, "DownloadToFile succeeds via DNS fallback");
+    CHECK(ReadTextFile(packOut) == packPayload, "DownloadToFile payload matches");
+
+    patcher::SetDnsFallbackOverrideForTest(L"", L"");
+
+    patcher::PatcherConfig cfg;
+    cfg.useGitHubApi = false;
+    cfg.downloadBaseUrl = srv.BaseUrl() + L"/da/";
+    cfg.manifestUrl = cfg.downloadBaseUrl + L"crclist.txt";
+    cfg.servers = {{L"Ana", L"", cfg.downloadBaseUrl, L"crclist.txt", L"index.html"}};
+    patcher::ReleaseInfo emptyRelease{};
+    emptyRelease.directFallbackMode = true;
+    std::string fetchedManifest;
+    std::wstring usedManifest;
+    std::wstring mfErr;
+    const bool mfOk = patcher::DownloadManifestFromRelease(
+        cfg, emptyRelease, http, fetchedManifest, usedManifest, &cancel, {}, &mfErr);
+    if (!mfOk) {
+        std::wcerr << L"[DIAG mf] err=" << mfErr << L"\n";
+    }
+    CHECK(mfOk, "primary crclist.txt recovers after fallback crclsit.txt reaches server");
+    CHECK(usedManifest == L"crclist.txt", "recovered manifest name is crclist.txt");
+    CHECK(fetchedManifest == manifestPayload, "recovered manifest body matches");
+    CHECK(srv.GetHitCount("/da/crclsit.txt") >= 1, "crclsit.txt fallback was attempted once");
+    CHECK(srv.GetHitCount("/da/crclist.txt") >= 5, "crclist.txt was retried after crclsit.txt reached server");
+
+    srv.Stop();
+    patcher::ShutdownDiagLogger();
+    if (g_failures > 0) {
+        std::cerr << "--- SYSLOG ---\n" << ReadTextFile(testDir / L"autopatcher_syserr.txt") << "--- END SYSLOG ---\n";
+    }
     fs::remove_all(testDir);
 }
 
@@ -613,6 +859,7 @@ int main() {
     TestCrclistBuilder();
     TestMultiServerFailoverAndResume();
     TestFreshManifestAndIndexRefreshAndRetry();
+    TestDnsFallbackAndPrimaryManifestRecovery();
 
     if (g_failures == 0) {
         std::cout << "ALL TESTS PASSED!\n";
