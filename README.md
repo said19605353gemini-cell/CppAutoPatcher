@@ -1,3 +1,9 @@
+<img width="738" height="488" alt="image" src="https://github.com/user-attachments/assets/7323b1a3-f427-4f52-8212-b213b37cb05e" />
+
+
+<img width="660" height="584" alt="image" src="https://github.com/user-attachments/assets/70a9e18d-2bf9-4043-8e82-7270429da55f" />
+
+
 # CppAutoPatcher — C++20 GUI AutoPatcher & CrclistGenerator
 
 Modern koyu temalı, **tek dosya (`.exe`) olarak harici runtime gerektirmeden (`/MT`)** çalışan native Windows **C++20 GUI AutoPatcher** ve yardımcı **Crclist Oluşturucu** araçları.
