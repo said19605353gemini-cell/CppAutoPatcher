@@ -1,0 +1,15 @@
+build/
+build_verify/
+out/
+.vs/
+*.exe
+*.dll
+*.lib
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.ini
+*.patchtmp
+*.newstmp
+*.old

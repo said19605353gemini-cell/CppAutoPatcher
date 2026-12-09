@@ -1,0 +1,31 @@
+#include <windows.h>
+
+#define IDI_PATCHER_ICON 101
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 1,0,0,0
+ PRODUCTVERSION 1,0,0,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "041f04b0"
+        BEGIN
+            VALUE "CompanyName", "AutoPatcher"
+            VALUE "FileDescription", "GitHub Releases SHA Autopatcher"
+            VALUE "FileVersion", "1.0.0.0"
+            VALUE "InternalName", "AutoPatcher.exe"
+            VALUE "OriginalFilename", "AutoPatcher.exe"
+            VALUE "ProductName", "AutoPatcher"
+            VALUE "ProductVersion", "1.0.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x041f, 1200
+    END
+END

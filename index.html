@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AutoPatcher - Duyurular ve Güncellemeler</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --card: #141a24;
+      --border: #242e3f;
+      --text: #e8eef8;
+      --muted: #93a3ba;
+      --cyan: #38bdf8;
+      --indigo: #6366f1;
+      --green: #34d399;
+      --amber: #fbbf24;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 14px;
+      line-height: 1.45;
+      overflow-x: hidden;
+    }
+
+    ::-webkit-scrollbar {
+      width: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0d121a;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #334155;
+      border-radius: 3px;
+    }
+
+    .banner {
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.16), rgba(99, 102, 241, 0.18));
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .banner-title {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+      margin-bottom: 3px;
+    }
+
+    .banner-sub {
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(52, 211, 153, 0.12);
+      border: 1px solid rgba(52, 211, 153, 0.4);
+      color: var(--green);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 8px var(--green);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+
+    .card h2 {
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: var(--cyan);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .tag {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: rgba(99, 102, 241, 0.2);
+      color: #a5b4fc;
+      text-transform: none;
+      letter-spacing: 0;
+    }
+
+    ul.notes {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 12.5px;
+    }
+
+    ul.notes li {
+      padding-left: 14px;
+      position: relative;
+      color: #d6e0ef;
+    }
+
+    ul.notes li::before {
+      content: "•";
+      position: absolute;
+      left: 0;
+      color: var(--cyan);
+      font-weight: 700;
+    }
+
+    .event-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 5px 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+      font-size: 12.5px;
+    }
+
+    .event-row:last-child {
+      border-bottom: none;
+    }
+
+    .event-val {
+      color: var(--amber);
+      font-weight: 600;
+    }
+
+    .links {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .btn-link {
+      display: inline-block;
+      text-decoration: none;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+      background: #1c2432;
+      border: 1px solid var(--border);
+      padding: 6px 12px;
+      border-radius: 7px;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .btn-link:hover {
+      border-color: var(--cyan);
+      background: #232d3f;
+    }
+
+    .btn-link.primary {
+      background: linear-gradient(90deg, rgba(56, 189, 248, 0.25), rgba(99, 102, 241, 0.25));
+      border-color: rgba(56, 189, 248, 0.55);
+    }
+  </style>
+</head>
+<body>
+  <div class="banner">
+    <div>
+      <div class="banner-title">Sunucu Duyuruları &amp; Güncelleme Notları</div>
+      <div class="banner-sub">Tüm pack dosyaları SHA-256 ile otomatik doğrulanır. İyi oyunlar!</div>
+    </div>
+    <div class="status-pill"><span class="dot"></span> Sunucu Aktif</div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Son Güncelleme <span class="tag">v1.0</span></h2>
+      <ul class="notes">
+        <li>Pack doğrulama ve hızlı indirme sistemi aktifleştirildi.</li>
+        <li>Yedekli indirme sunucusu desteği eklendi.</li>
+        <li>Oyun içi dengeleme ve harita paketleri güncellendi.</li>
+        <li>Hata düzeltmeleri ve istemci performans iyileştirmeleri yapıldı.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2>Etkinlik &amp; Oranlar</h2>
+      <div class="event-row"><span>EXP Oranı</span><span class="event-val">%200</span></div>
+      <div class="event-row"><span>Yang Düşme</span><span class="event-val">%150</span></div>
+      <div class="event-row"><span>Eşya Düşme</span><span class="event-val">%150</span></div>
+      <div class="event-row"><span>Ayışığı Etkinliği</span><span class="event-val">20:00 - 22:00</span></div>
+    </div>
+  </div>
+
+  <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+    <span style="font-size:12px;color:var(--muted);">Topluluk ve destek bağlantıları:</span>
+    <div class="links">
+      <a class="btn-link primary" href="https://github.com/said19605353gemini-cell/autopatcher" target="_blank">Ana Sayfa</a>
+      <a class="btn-link" href="https://discord.com" target="_blank">Discord</a>
+      <a class="btn-link" href="https://github.com/said19605353gemini-cell/autopatcher/releases" target="_blank">Sürüm Notları</a>
+    </div>
+  </div>
+</body>
+</html>
